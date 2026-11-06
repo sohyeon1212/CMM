@@ -252,7 +252,8 @@ independent evidence for it.
 **Gene symbols.** Reconstructions such as Recon3D carry no gene names, so every label would be
 a bare id. `gene_annotation_path` names an optional CSV — id column first, then a `symbol`
 column (or the second column) — whose symbols label the ranking, the mechanism table and the
-figures. A `<entrez>.<transcript>` model id falls back to its Entrez prefix. The file is
+figures. A `<entrez>.<transcript>` model id falls back to its Entrez prefix, and a table keyed
+by transcript ids also labels a gene knocked out as a group (`transcript_separator`). The file is
 archived under `inputs/`; it changes labels only, never a score.
 
 ## Report

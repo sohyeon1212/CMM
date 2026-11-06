@@ -235,7 +235,8 @@ gene (`<entrez>.<n>`) and join isoforms with OR, so one transcript's knockout us
 nothing and the gene is never screened; with `"."` the target ids, `single_knockout_genes` and
 `gene_knockout_mapping.csv` use the gene id before the separator. Leave it unset for models
 whose gene ids carry no transcript suffix (iML1515 and other microbial reconstructions).
-`gene_annotation_path` names an optional id → symbol CSV used for display names only.
+`gene_annotation_path` names an optional id → symbol CSV used for display names only. It may be
+keyed by gene or by Recon-style transcript id; transcript keys also label the grouped gene.
 
 `ValidationConfig(enabled=True, max_flux_response_targets=30, flux_response_steps=20,
 flux_response_biomass_fraction=0.3, sampling_growth_fraction=0.1,

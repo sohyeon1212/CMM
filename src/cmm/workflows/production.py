@@ -599,7 +599,8 @@ def _read_gene_annotation(path: Path) -> dict[str, str]:
 
     The id column stays text (``6487.10`` must not become ``6487.1``). The symbol column is the
     one named ``symbol`` or, failing that, the second column. Blank symbols are dropped. The
-    values are display strings only and are escaped wherever they are rendered.
+    values are display strings only and are escaped wherever they are rendered. Transcript ids
+    also register their gene id, so either kind of table labels either kind of target.
     """
 
     frame = pd.read_csv(path, sep=None, engine="python", dtype={0: str})
@@ -620,6 +621,15 @@ def _read_gene_annotation(path: Path) -> dict[str, str]:
         value = "" if symbol != symbol else str(symbol).strip()  # NaN-safe
         if key and value and key not in names:
             names[key] = value
+    # A table keyed by Recon-style transcript ids (``<entrez>.<n>``) must also label a gene
+    # knocked out as one group (``transcript_separator``), whose id is the part before the dot.
+    by_gene: dict[str, set[str]] = {}
+    for key, value in names.items():
+        if "." in key:
+            by_gene.setdefault(key.split(".", 1)[0], set()).add(value)
+    for gene, values in by_gene.items():
+        if gene not in names:
+            names[gene] = "/".join(sorted(values))
     return names
 
 

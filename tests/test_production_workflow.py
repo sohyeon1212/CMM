@@ -2093,3 +2093,13 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
     assert candidate_records
     assert all(item["metadata_path"] for item in candidate_records)
     assert all((output / item["metadata_path"]).is_file() for item in candidate_records)
+
+
+def test_production_annotation_labels_grouped_genes_from_transcript_ids(
+    tmp_path,
+) -> None:
+    path = tmp_path / "symbols.csv"
+    path.write_text("gene,symbol\n8639.1,AOC3\n8639.2,AOC3\n", encoding="utf-8")
+    names = production._read_gene_annotation(path)
+    assert production._annotated_name("8639", names) == "AOC3"
+    assert production._annotated_name("8639.2", names) == "AOC3"

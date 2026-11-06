@@ -1387,3 +1387,21 @@ def test_workflow_threads_the_transcript_separator_through_every_stage(
     provenance = json.loads((root / "00_provenance.json").read_text())
     assert provenance["transcript_separator"] == "."
     assert validate_transformation_run(root).valid
+
+
+def test_a_transcript_keyed_annotation_also_labels_grouped_genes(tmp_path):
+    from cmm.workflows.transformation import _annotated_name, _read_gene_annotation
+
+    path = tmp_path / "symbols.csv"
+    path.write_text(
+        "gene,entrez,symbol\n6487.1,6487,ST3GAL3\n6487.10,6487,ST3GAL3\n"
+        "77.1,77,AAA\n77.2,77,BBB\n0,0,\n",
+        encoding="utf-8",
+    )
+    names = _read_gene_annotation(path)
+    # Transcript ids keep their own label; a grouped gene id finds its transcripts' symbol.
+    assert _annotated_name("6487.10", names) == "ST3GAL3"
+    assert _annotated_name("6487", names) == "ST3GAL3"
+    # Transcripts that disagree are both shown rather than one silently chosen.
+    assert _annotated_name("77", names) == "AAA/BBB"
+    assert _annotated_name("0", names) == ""
