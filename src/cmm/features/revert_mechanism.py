@@ -176,8 +176,12 @@ def knockout_mechanism(
     perturbation: Literal["gene", "reaction"] = "gene",
     epsilon: Epsilon = DEFAULT_EPSILON,
     transcript_separator: str | None = None,
+    threads_per_worker: int | None = None,
 ) -> KnockoutMechanism:
     """Explain each knockout by the MOMA flux state its ``mTS`` was scored on.
+
+    Pass the ranking's ``threads_per_worker`` as well: the QP solve's last digits can depend
+    on the solver thread count, and the recomputed ``mTS`` is meant to equal the ranked one.
 
     ``reference_state``, ``direction`` and ``epsilon`` must be the ones the ranking used, and
     ``model`` must carry the same medium and condition: the changed set is masked against the
@@ -238,7 +242,12 @@ def knockout_mechanism(
             )
             with apply_perturbation(model, pert):
                 fluxes, status = _mta_qp(
-                    model, reference_state, prepared, target_rxns, 0.0
+                    model,
+                    reference_state,
+                    prepared,
+                    target_rxns,
+                    0.0,
+                    threads=threads_per_worker,
                 )
             if status != "optimal":
                 explanations.append(

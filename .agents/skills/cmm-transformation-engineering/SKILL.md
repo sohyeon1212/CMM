@@ -94,6 +94,10 @@ Use direct documented CMM analyses only when the user narrows the request to one
   that is explicitly not published rMTA and must never stand in for it.
 - **rMTA costs about three solves per candidate against MTA's one.** Say so before launching a
   genome-scale run, and let the user choose rather than picking for them.
+- Candidates are scored in parallel. `processes` (default `0`: one worker per
+  `threads_per_worker` CPUs this process may use) and `threads_per_worker` (default `2`) are
+  performance settings that do not change what is solved; leave the defaults unless the user
+  limits the CPUs, and both are recorded with the run.
 - The iMAT reference state is a MILP plus LP sampling, so it adds no solver requirement beyond
   the MIQP the search already needs.
 - **The report renderer needs `Rscript` and its packages.** That gate is on rendering only —

@@ -151,6 +151,8 @@ def test_continuous_approximation_gates_on_qp_solver(branched_model):
         ({"alpha": -0.1}, "alpha"),
         ({"epsilon": -1.0}, "epsilon"),
         ({"parameter_k": 0.0}, "parameter_k"),
+        ({"processes": 0}, "processes"),
+        ({"threads_per_worker": 0}, "threads_per_worker"),
     ],
 )
 def test_revert_validates_public_parameters(branched_model, kwargs, message):
@@ -386,3 +388,83 @@ def test_revert_candidates_is_the_public_knockout_universe(branched_model):
         revert_candidates(branched_model, essential_growth_fraction=1.0)
     with pytest.raises(ValueError, match="perturbation"):
         revert_candidates(branched_model, perturbation="enzyme")  # type: ignore[arg-type]
+
+
+# --- candidate parallelism --------------------------------------------------------------
+
+
+def _ranked(ranking):
+    return [
+        (
+            t.target_id,
+            round(t.score, 9),
+            round(t.detail["bTS"], 9),
+            round(t.detail["mTS"], 9),
+            round(t.detail["wTS"], 9),
+        )
+        for t in ranking
+    ]
+
+
+@pytest.mark.requires_miqp
+@pytest.mark.parametrize("method", ["rmta", "mta"])
+def test_worker_processes_score_exactly_as_the_serial_loop(branched_model, method):
+    reference, direction = _setup(branched_model)
+    serial = revert_targets(
+        branched_model,
+        None,
+        reference,
+        direction,
+        method=method,
+        threads_per_worker=1,
+    )
+    parallel = revert_targets(
+        branched_model,
+        None,
+        reference,
+        direction,
+        method=method,
+        processes=3,
+        threads_per_worker=1,
+    )
+    assert _ranked(parallel) == _ranked(serial)
+    assert parallel.metadata["n_nonoptimal"] == serial.metadata["n_nonoptimal"]
+    assert parallel.metadata["processes"] == 3
+    assert parallel.metadata["threads_per_worker"] == 1
+    assert serial.metadata["processes"] == 1
+
+
+@pytest.mark.requires_miqp
+def test_worker_processes_keep_the_published_reference_answers(published_mta_model):
+    reference, direction = _published_reference_and_direction()
+    kwargs = dict(
+        method="rmta",
+        alpha=0.4,
+        epsilon=0.01,
+        perturbation="reaction",
+        targets=["r2", "r3", "r6"],
+        threads_per_worker=1,
+    )
+    serial = revert_targets(published_mta_model, None, reference, direction, **kwargs)
+    parallel = revert_targets(
+        published_mta_model, None, reference, direction, processes=2, **kwargs
+    )
+    assert _ranked(parallel) == _ranked(serial)
+    # The caller's model leaves the pool exactly as it entered.
+    assert all(r.bounds != (0.0, 0.0) for r in published_mta_model.reactions)
+
+
+@pytest.mark.requires_miqp
+def test_solves_use_the_solver_defaults_and_leave_the_callers_settings(branched_model):
+    # optlang's default leaves presolve off, which reports genome-scale MTA problems
+    # unbounded; the solves must presolve, and must not leak that into the caller's model.
+    reference, direction = _setup(branched_model)
+    configuration = branched_model.solver.configuration
+    before = (configuration.qp_method, configuration.presolve)
+    ranking = revert_targets(branched_model, None, reference, direction, method="rmta")
+    assert (configuration.qp_method, configuration.presolve) == before
+    assert ranking.metadata["solver_settings"] == revert_module.SOLVER_SETTINGS
+    assert revert_module.SOLVER_SETTINGS == {
+        "qp": {"presolve": "auto", "qp_method": "dual"},
+        "miqp": {"presolve": "auto", "qp_method": "auto"},
+    }

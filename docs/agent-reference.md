@@ -115,10 +115,18 @@ imat_delta=None, imat_beta=1.0, imat_epsilon=1.0, reference_samples=2000,
 reference_thinning=500, reference_seed=0, direction=DirectionConfig(),
 candidates=CandidateConfig(), method="mta", perturbation="gene", alpha=0.66,
 epsilon="per_reaction", parameter_k=100.0, validation=TransformationValidationConfig(),
-overwrite=False)`. `imat_delta` must be set; the removed `reference_method`,
+overwrite=False, processes=0, threads_per_worker=2)`. `imat_delta` must be set; the removed `reference_method`,
 `reference_objective_fraction` and `epsilon_samples/_thinning/_seed` keys are rejected with
 the reason. `model_path` must be SBML (`.xml`/`.sbml`, optionally `.gz`); any other file is
 refused before the run with the conversion to use.
+
+`processes` (default `0` = one worker per `threads_per_worker` CPUs in this process's affinity
+mask, so `taskset` is honoured) sets how many worker processes score the MTA/rMTA candidates;
+`threads_per_worker` (default `2`) caps the solver threads of every candidate solve. Total CPU
+use is at most `processes * threads_per_worker`. Candidates are independent problems, so the
+worker count changes wall-clock time, not any score; both values are recorded in the config and
+provenance, because a MIP solver's path, and so which of several equal optima it returns, can
+depend on the thread count.
 
 `DirectionConfig(significance="ttest", p_value_cutoff=0.05, up_threshold=1.0,
 down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, top_n_changed=200,
@@ -792,7 +800,10 @@ from cmm.omics import discretize_expression, imat
 
 revert_targets(model, source_condition, reference_state, direction, *, targets=None,
                method="rmta", alpha=0.66, epsilon=DEFAULT_EPSILON, parameter_k=100.0,
-               perturbation="gene", transcript_separator=None)
+               perturbation="gene", transcript_separator=None, processes=1,
+               threads_per_worker=None)
+# processes>1 scores candidates in that many worker processes; threads_per_worker caps every
+# solve's solver threads (None = backend default). Neither changes what is solved.
 # epsilon: one float, or {reaction_id: epsilon}; ids missing from the map use 0.001
 discretize_expression(log2_table, *, delta, beta=1.0, genes=None)  # -> ExpressionStates
 imat(model, gene_states, *, epsilon=1.0)                             # -> IMATResult
@@ -812,7 +823,9 @@ transformation_targets(model, source_state, target_state, *, method="moma",
                        transcript_separator=None)
 direction_from_states(source, target, *, reactions=None, tol=1e-6)
 knockout_mechanism(model, reference_state, direction, targets, *, perturbation="gene",
-                   epsilon=DEFAULT_EPSILON, transcript_separator=None)  # -> KnockoutMechanism (QP)
+                   epsilon=DEFAULT_EPSILON, transcript_separator=None,
+                   threads_per_worker=None)  # -> KnockoutMechanism (QP)
+# pass the ranking's threads_per_worker so the recomputed mTS equals the ranked one
 # .summary_frame(): per knockout — n_desired/n_opposite/n_unchanged, recomputed mTS,
 #   blocked_reactions, blocked_subsystems; .to_frame(): per knockout x changed reaction
 ```

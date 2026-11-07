@@ -47,6 +47,28 @@ def test_recomputed_mts_matches_the_ranking_it_explains(branched_model):
             )
 
 
+@pytest.mark.requires_miqp
+def test_mts_matches_a_parallel_ranking_scored_with_the_same_thread_cap(branched_model):
+    reference, direction = _setup(branched_model)
+    ranking = revert_targets(
+        branched_model,
+        None,
+        reference,
+        direction,
+        method="rmta",
+        processes=2,
+        threads_per_worker=1,
+    )
+    ranked = {t.target_id: t.detail["mTS"] for t in ranking}
+    mechanism = knockout_mechanism(
+        branched_model, reference, direction, list(ranked), threads_per_worker=1
+    )
+    optimal = [e for e in mechanism.explanations if e.status == "optimal"]
+    assert optimal
+    for explanation in optimal:
+        assert explanation.mts == ranked[explanation.target_id]
+
+
 @pytest.mark.requires_qp
 def test_a_lethal_or_unknown_target_stays_in_the_result_with_its_status(branched_model):
     reference, direction = _setup(branched_model)

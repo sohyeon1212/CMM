@@ -67,6 +67,23 @@ def test_asking_for_coupled_sets_on_a_gene_run_is_rejected_with_the_way_out():
         )
 
 
+def test_worker_count_is_detected_from_the_cpus_this_process_may_use(monkeypatch):
+    import os
+
+    monkeypatch.setattr(
+        os, "sched_getaffinity", lambda pid: set(range(32)), raising=False
+    )
+    assert _config().processes == 16  # 32 CPUs / 2 threads per worker
+    assert _config(threads_per_worker=4).processes == 8
+    assert _config(threads_per_worker=64).processes == 1
+    # An explicit count is kept, and both settings are recorded with the run.
+    explicit = _config(processes=3, threads_per_worker=1)
+    assert explicit.processes == 3
+    provenance = explicit.to_provenance()
+    assert provenance["processes"] == 3
+    assert provenance["threads_per_worker"] == 1
+
+
 # --- inputs ------------------------------------------------------------------
 
 
@@ -88,6 +105,8 @@ def test_source_and_target_must_differ():
         ({"imat_beta": 0.0}, "imat_beta"),
         ({"imat_beta": 1.5}, "imat_beta"),
         ({"imat_epsilon": 0.0}, "imat_epsilon"),
+        ({"processes": -1}, "processes"),
+        ({"threads_per_worker": 0}, "threads_per_worker"),
     ],
 )
 def test_invalid_values_are_rejected(overrides, message):

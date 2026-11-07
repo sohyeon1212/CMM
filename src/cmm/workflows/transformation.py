@@ -190,6 +190,20 @@ class TransformationValidationConfig:
             raise ValueError("epsilon_sweep values must be non-negative")
 
 
+def _available_cpus() -> int:
+    """CPUs this process may run on: its affinity mask where the OS has one.
+
+    ``os.cpu_count()`` counts the whole machine and ignores ``taskset``/cgroup pinning.
+    """
+
+    import os
+
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # pragma: no cover - platforms without affinity masks
+        return os.cpu_count() or 1
+
+
 @dataclass(frozen=True)
 class TransformationWorkflowConfig:
     """Complete, serializable invocation of transformation-target discovery.
@@ -257,10 +271,21 @@ class TransformationWorkflowConfig:
     #: mTS: which changed reactions move the desired way, what each blocks). 0 turns it off.
     explain_top_n: int = 20
     overwrite: bool = False
+    #: Worker processes that score the MTA/rMTA candidates; 0 picks one per
+    #: ``threads_per_worker`` CPUs this process may run on. Candidates are independent
+    #: problems, so the worker count changes wall-clock time, not any score.
+    processes: int = 0
+    #: Solver threads for every candidate solve. Recorded because a MIP solver's path, and
+    #: so which of several equal optima it returns, can depend on it.
+    threads_per_worker: int = 2
 
     def __post_init__(self) -> None:
         for name in ("model_path", "source_expression_path", "target_expression_path"):
             object.__setattr__(self, name, Path(getattr(self, name)))
+        if self.processes == 0 and self.threads_per_worker >= 1:
+            object.__setattr__(
+                self, "processes", _available_cpus() // self.threads_per_worker or 1
+            )
         if self.output_dir is not None:
             object.__setattr__(self, "output_dir", Path(self.output_dir))
         if self.gene_annotation_path is not None:
@@ -317,6 +342,10 @@ class TransformationWorkflowConfig:
             raise ValueError("parameter_k must be positive")
         if self.explain_top_n < 0:
             raise ValueError("explain_top_n must be non-negative")
+        if self.threads_per_worker < 1:
+            raise ValueError("threads_per_worker must be at least 1")
+        if self.processes < 1:
+            raise ValueError("processes must be at least 1, or 0 to detect")
         self.direction.validate()
         self.candidates.validate(self.perturbation)
         self.validation.validate()
@@ -419,6 +448,8 @@ class TransformationWorkflowConfig:
             if self.gene_annotation_path is not None
             else None,
             "explain_top_n": self.explain_top_n,
+            "processes": self.processes,
+            "threads_per_worker": self.threads_per_worker,
             # Stated on every run so a reader never has to infer them.
             "reference_state_deviations": list(REFERENCE_STATE_DEVIATIONS),
         }
@@ -1044,6 +1075,8 @@ def run_transformation_target_discovery(
             parameter_k=config.parameter_k,
             perturbation=config.perturbation,
             transcript_separator=config.transcript_separator,
+            processes=config.processes,
+            threads_per_worker=config.threads_per_worker,
         )
         # Only rMTA computes bTS, mTS and wTS as separate quantities. For MTA the same score
         # is returned in all four slots, so emitting them as columns would present one number
@@ -1094,6 +1127,7 @@ def run_transformation_target_discovery(
                 perturbation=config.perturbation,
                 epsilon=epsilon,
                 transcript_separator=config.transcript_separator,
+                threads_per_worker=config.threads_per_worker,
             )
             labels = {
                 str(row["target_id"]): (row["rank"], row.get("target_name", ""))
@@ -1435,6 +1469,8 @@ def _epsilon_sweep(model, reference, direction, candidates, config, base_rows):
             parameter_k=config.parameter_k,
             perturbation=config.perturbation,
             transcript_separator=config.transcript_separator,
+            processes=config.processes,
+            threads_per_worker=config.threads_per_worker,
         )
         for index, target in enumerate(ranking.sorted().targets):
             out.append(

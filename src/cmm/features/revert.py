@@ -42,7 +42,10 @@ results cannot be mistaken for rMTA.
 from __future__ import annotations
 
 from collections import Counter
+import logging
 import math
+import multiprocessing
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -67,6 +70,8 @@ from cmm.features._perturbation import (
 from cmm.omics.differential import DirectionMap
 
 RevertMethod = Literal["rmta", "mta", "mta_miqp", "rmta_continuous"]
+
+logger = logging.getLogger(__name__)
 
 #: Flux change a changed reaction must clear, measured from the source reference, before the
 #: move counts as a success, when no per-reaction map is given. It is also the value a map
@@ -139,12 +144,119 @@ def _target_reactions(model: Model, reference: FluxState) -> list[str]:
     return [rid for rid in reference.reactions() if rid in present]
 
 
+#: Solver settings for the MTA/rMTA solves, per problem class. optlang's defaults are primal
+#: simplex with presolve off. On Recon3D (matrix coefficients 1e-4 to 8e4) presolve off makes
+#: Gurobi report the MOMA QP and the MTA MIQP *unbounded* — a sum of squares cannot be — and
+#: every candidate scores -inf. Presolve is therefore on for both classes. The algorithm differs
+#: by class, chosen by solving the 27 QP/MIQP problems of nine Recon3D candidates under each
+#: setting (``TODO_after_reproducibility_runs.md`` §4):
+#:
+#: - MOMA QP: dual simplex solved all nine to optimality, with an exact 0 for knockouts the
+#:   reference already satisfies. Primal simplex reported 3 of 9 *infeasible or unbounded*; a
+#:   barrier solve (the backends' automatic choice for a QP) ends without crossover, and its
+#:   ~1e-5 residual, divided by a steady-set deviation floored at epsilon, turns an exact zero
+#:   mTS into 0.23 on ``branched_model``.
+#: - MTA MIQP: the backend's automatic choice solved all 18 to proven optimality; forcing primal
+#:   or dual simplex left some unproven after 15 minutes. The algorithm only affects the node
+#:   relaxations here, and every setting that finished reached the same optimum.
+SOLVER_SETTINGS: dict[str, dict[str, str]] = {
+    "qp": {"presolve": "auto", "qp_method": "dual"},
+    "miqp": {"presolve": "auto", "qp_method": "auto"},
+}
+
+
+def _configure_solve(
+    model: Model, problem_class: str, threads: int | None
+) -> dict[str, object]:
+    """Apply ``SOLVER_SETTINGS[problem_class]`` and the thread cap; return what to restore.
+
+    Settings the backend does not expose (GLPK has no QP method) are left at its default. The
+    thread cap has to be applied to every problem that is solved, not once to the caller's
+    model: ``_mta_miqp`` solves on ``model.copy()``, and optlang's copy does not carry a
+    backend thread parameter across.
+    """
+
+    configuration = model.solver.configuration
+    previous: dict[str, object] = {}
+    for name, value in SOLVER_SETTINGS[problem_class].items():
+        try:
+            previous[name] = getattr(configuration, name)
+            setattr(configuration, name, value)
+        except (AttributeError, ValueError, KeyError):
+            previous.pop(name, None)
+    if threads is not None:
+        try:
+            previous["threads"] = model.solver.problem.Params.Threads
+            model.solver.problem.Params.Threads = threads
+        except Exception:  # noqa: BLE001 - a backend without the parameter keeps its default
+            pass
+    return previous
+
+
+def _restore_solve(model: Model, previous: Mapping[str, object]) -> None:
+    configuration = model.solver.configuration
+    for name, value in previous.items():
+        if name == "threads":
+            model.solver.problem.Params.Threads = value
+        else:
+            setattr(configuration, name, value)
+
+
+def _solve_status(model: Model) -> str:
+    """The solve status, with ``infeasible_or_unbounded`` read as ``infeasible``.
+
+    With presolve on, a backend may stop at "infeasible or unbounded" without deciding which.
+    Every objective here is a convex quadratic in the deviations plus a bounded term, so it is
+    bounded below and cannot be unbounded: the status means the knockout is infeasible, which
+    is how a lethal knockout is reported (``status="infeasible"``).
+    """
+
+    status = str(model.solver.status)
+    return "infeasible" if status == "infeasible_or_unbounded" else status
+
+
+def _deviation_variables(
+    model: Model, reference: FluxState, reaction_ids: Iterable[str], prefix: str
+) -> list:
+    """Add ``delta_i = v_i - vref_i`` for each reaction and return the ``delta`` variables.
+
+    The squared distance is then written on ``delta``, a diagonal quadratic, the same
+    construction as COBRApy's MOMA. Writing ``(f_i - r_i - vref_i)^2`` directly on the forward
+    and reverse variables instead gives a singular Q with ``-2*f*r`` cross terms, and on Recon3D
+    that problem came back *unbounded* (presolve off) or *infeasible* for knockouts whose FBA is
+    feasible (presolve on). The COBRA Toolbox, which holds one net-flux variable per reaction,
+    has a diagonal Q too. Callers add these inside a model context or on a throwaway copy, so
+    the variables never outlive the solve.
+    """
+
+    prob = model.problem
+    pairs = []
+    for rid in reaction_ids:
+        delta = prob.Variable(f"{prefix}{rid}", lb=None, ub=None)
+        pairs.append((rid, delta))
+    model.add_cons_vars([delta for _, delta in pairs])
+    model.solver.update()
+    constraints = [
+        prob.Constraint(
+            model.reactions.get_by_id(rid).flux_expression - delta,
+            lb=reference.get(rid),
+            ub=reference.get(rid),
+            name=f"{prefix}c_{rid}",
+        )
+        for rid, delta in pairs
+    ]
+    model.add_cons_vars(constraints)
+    model.solver.update()
+    return [delta for _, delta in pairs]
+
+
 def _mta_qp(
     model: Model,
     reference: FluxState,
     direction: DirectionMap,
     target_rxns: list[str],
     alpha: float,
+    threads: int | None = None,
 ) -> tuple[dict[str, float], str]:
     """Solve the MOMA-based transformation QP and return (fluxes, status).
 
@@ -153,37 +265,38 @@ def _mta_qp(
     moving target reactions in their desired direction (alpha<0 rewards the wrong way).
     """
 
-    prob = model.problem
-    saved_objective = model.objective
-    saved_direction = model.objective_direction
-    target_set = set(target_rxns)
-    try:
-        expr = 0.0
-        # Full MOMA quadratic over EVERY model reaction (reactions absent from the reference
-        # contribute (v_i - 0)^2), matching comparison.py's reference solution and keeping the
-        # QP bounded and unique. The linear transformation reward applies only to directional
-        # reactions that are part of the reference target set.
-        for rxn in model.reactions:
-            rid = rxn.id
-            vref = reference.get(rid)
-            diff = rxn.flux_expression - vref
-            expr = expr + diff * diff
-            if alpha != 0 and rid in target_set:
-                d = direction.get(rid, 0)
-                if d != 0:
-                    expr = expr - alpha * d * diff
-        model.objective = prob.Objective(expr, direction="min")
-        # Probe feasibility first: reading primals from an infeasible solve raises a backend
-        # GurobiError, so bail out on a non-optimal (e.g. lethal-knockout) solve instead.
-        model.slim_optimize(error_value=float("nan"))
-        if model.solver.status != "optimal":
-            return {}, model.solver.status
-        solution = model.optimize()
-        fluxes = {rid: float(v) for rid, v in solution.fluxes.items()}
-        return fluxes, solution.status
-    finally:
-        model.objective = saved_objective
-        model.objective_direction = saved_direction
+    from optlang.symbolics import add
+
+    previous_settings: dict[str, object] = {}
+    # The deviation variables and the objective are added inside a model context, so both
+    # are removed and the caller's objective is restored when the solve returns.
+    with model:
+        try:
+            # Full MOMA quadratic over EVERY model reaction (reactions absent from the
+            # reference contribute (v_i - 0)^2), matching comparison.py's reference solution
+            # and keeping the QP bounded and unique. The linear transformation reward applies
+            # only to directional reactions that are part of the reference target set.
+            reaction_ids = [rxn.id for rxn in model.reactions]
+            deltas = _deviation_variables(model, reference, reaction_ids, "mta_dev_")
+            terms: list = [delta**2 for delta in deltas]
+            if alpha != 0:
+                position = {rid: i for i, rid in enumerate(reaction_ids)}
+                for rid in target_rxns:
+                    d = direction.get(rid, 0)
+                    if d != 0 and rid in position:
+                        terms.append(-alpha * d * deltas[position[rid]])
+            model.objective = model.problem.Objective(add(terms), direction="min")
+            previous_settings = _configure_solve(model, "qp", threads)
+            # Probe feasibility first: reading primals from an infeasible solve raises a
+            # backend GurobiError, so bail out on a non-optimal (e.g. lethal-knockout) solve.
+            model.slim_optimize(error_value=float("nan"))
+            if model.solver.status != "optimal":
+                return {}, _solve_status(model)
+            solution = model.optimize()
+            fluxes = {rid: float(v) for rid, v in solution.fluxes.items()}
+            return fluxes, solution.status
+        finally:
+            _restore_solve(model, previous_settings)
 
 
 def _mta_miqp(
@@ -193,6 +306,7 @@ def _mta_miqp(
     target_rxns: list[str],
     alpha: float,
     eps: Epsilon,
+    threads: int | None = None,
 ) -> tuple[dict[str, float], str]:
     """Published MTA MIQP objective from COBRA Toolbox ``buildMTAproblemFromModel``.
 
@@ -200,7 +314,7 @@ def _mta_miqp(
     removed, so the implemented linear binary term is ``-alpha/2 * successful_changes``.
     """
 
-    from optlang.symbolics import Zero
+    from optlang.symbolics import Zero, add
 
     # Work on a copy: isolates the binary vars from the caller's model/history and avoids
     # cross-knockout name collisions. The copy captures the current (KO-applied) bounds.
@@ -249,19 +363,18 @@ def _mta_miqp(
         work.solver.update()
 
     # Objective: minimize weighted steady distance minus the count of transformed reactions.
-    quad = Zero
-    for rid in target_rxns:
-        if direction.get(rid, 0) == 0:
-            diff = work.reactions.get_by_id(rid).flux_expression - reference.get(rid)
-            quad = quad + (1.0 - alpha) * diff * diff
-    binary_reward = (alpha / 2.0) * sum(switches) if switches else Zero
-    work.objective = prob.Objective(quad - binary_reward, direction="min")
+    steady = [rid for rid in target_rxns if direction.get(rid, 0) == 0]
+    deltas = _deviation_variables(work, reference, steady, "mta_dev_")
+    terms: list = [(1.0 - alpha) * delta**2 for delta in deltas]
+    terms.extend(-(alpha / 2.0) * z for z in switches)
+    work.objective = prob.Objective(add(terms) if terms else Zero, direction="min")
+    _configure_solve(work, "miqp", threads)  # a throwaway copy: nothing to restore
 
     # Probe feasibility without reading primals: for an infeasible MIQP (e.g. a lethal
     # knockout) Gurobi raises when reading ``.X``, which would abort the whole revert run.
     work.slim_optimize(error_value=float("nan"))
     if work.solver.status != "optimal":
-        return {}, work.solver.status
+        return {}, _solve_status(work)
     solution = work.optimize()
     fluxes = {rid: float(v) for rid, v in solution.fluxes.items()}
     return fluxes, solution.status
@@ -385,6 +498,7 @@ def _score_knockout(
     alpha: float,
     epsilon: Epsilon = DEFAULT_EPSILON,
     parameter_k: float = 100.0,
+    threads: int | None = None,
 ) -> _Scores:
     """Score one candidate. Both direction maps are prepared once by the caller.
 
@@ -398,7 +512,13 @@ def _score_knockout(
     floor = _steady_floor(epsilon)
     if method in {"mta", "mta_miqp"}:
         flux, status = _mta_miqp(
-            model, reference, best_direction, target_rxns, alpha=alpha, eps=epsilon
+            model,
+            reference,
+            best_direction,
+            target_rxns,
+            alpha=alpha,
+            eps=epsilon,
+            threads=threads,
         )
         if status != "optimal":
             return _Scores(
@@ -415,13 +535,25 @@ def _score_knockout(
 
     if method == "rmta":
         best_flux, best_status = _mta_miqp(
-            model, reference, best_direction, target_rxns, alpha=alpha, eps=epsilon
+            model,
+            reference,
+            best_direction,
+            target_rxns,
+            alpha=alpha,
+            eps=epsilon,
+            threads=threads,
         )
         moma_flux, moma_status = _mta_qp(
-            model, reference, best_direction, target_rxns, 0.0
+            model, reference, best_direction, target_rxns, 0.0, threads=threads
         )
         worst_flux, worst_status = _mta_miqp(
-            model, reference, worst_direction, target_rxns, alpha=alpha, eps=epsilon
+            model,
+            reference,
+            worst_direction,
+            target_rxns,
+            alpha=alpha,
+            eps=epsilon,
+            threads=threads,
         )
         statuses = (best_status, moma_status, worst_status)
         if any(status != "optimal" for status in statuses):
@@ -449,7 +581,9 @@ def _score_knockout(
         )
 
     # Explicit legacy continuous approximation. It is intentionally not called rMTA.
-    moma_flux, status = _mta_qp(model, reference, best_direction, target_rxns, 0.0)
+    moma_flux, status = _mta_qp(
+        model, reference, best_direction, target_rxns, 0.0, threads=threads
+    )
     if status != "optimal":
         return _Scores(
             moma=float("-inf"),
@@ -461,9 +595,11 @@ def _score_knockout(
     moma_ts = _continuous_transformation_score(
         moma_flux, reference, best_direction, target_rxns
     )
-    best_flux, b_status = _mta_qp(model, reference, best_direction, target_rxns, alpha)
+    best_flux, b_status = _mta_qp(
+        model, reference, best_direction, target_rxns, alpha, threads=threads
+    )
     worst_flux, w_status = _mta_qp(
-        model, reference, best_direction, target_rxns, -alpha
+        model, reference, best_direction, target_rxns, -alpha, threads=threads
     )
     best_ts = (
         _continuous_transformation_score(
@@ -483,6 +619,136 @@ def _score_knockout(
     return _Scores(
         moma=moma_ts, best=best_ts, worst=worst_ts, robust=robust, status="optimal"
     )
+
+
+@dataclass(frozen=True)
+class _ScoringContext:
+    """Everything a candidate's score depends on besides the knockout itself.
+
+    Built once by :func:`revert_targets` against the unperturbed, conditioned model and
+    handed unchanged to every worker, so a candidate scored in a worker sees exactly the
+    direction maps, steady set and thresholds it would see in the serial loop.
+    """
+
+    reference: FluxState
+    best_direction: DirectionMap
+    worst_direction: DirectionMap
+    target_rxns: list[str]
+    method: RevertMethod
+    alpha: float
+    epsilon: Epsilon
+    parameter_k: float
+    threads: int | None
+
+
+def _score_in(model: Model, context: _ScoringContext, pert: Perturbation) -> _Scores:
+    """Score one candidate inside its knockout context; the model is restored on exit."""
+
+    with apply_perturbation(model, pert):
+        return _score_knockout(
+            model,
+            context.reference,
+            context.best_direction,
+            context.worst_direction,
+            context.target_rxns,
+            context.method,
+            context.alpha,
+            context.epsilon,
+            context.parameter_k,
+            context.threads,
+        )
+
+
+_worker_model: Model | None = None
+_worker_context: _ScoringContext | None = None
+
+
+def _init_worker(
+    model_payload: dict[str, object], solver: str, context: _ScoringContext
+) -> None:
+    """Pool initializer: rebuild the conditioned model once per worker process.
+
+    The model travels as COBRApy's dictionary form and the solver problem is rebuilt from it,
+    from the same Python floats the caller's model holds. Pickling the model instead would
+    carry the problem through an LP-format text round trip, which perturbs coefficients in
+    the last digits and is enough to move a barrier solve's answer in the 16th digit. Each
+    worker opens its own solver environment.
+    """
+
+    from cobra.io import model_from_dict
+
+    global _worker_model, _worker_context  # noqa: PLW0603
+    model = model_from_dict(model_payload)
+    model.solver = solver
+    _worker_model = model
+    _worker_context = context
+
+
+def _score_in_worker(pert: Perturbation) -> _Scores:
+    assert _worker_model is not None and _worker_context is not None
+    return _score_in(_worker_model, _worker_context, pert)
+
+
+def _score_all(
+    model: Model,
+    perts: Sequence[Perturbation],
+    context: _ScoringContext,
+    processes: int,
+) -> list[_Scores]:
+    """Score every candidate, in candidate order, serially or across worker processes.
+
+    Candidates are independent: each is solved from the unperturbed model inside its own
+    knockout context (and each MIQP on a fresh copy), so splitting them across processes
+    changes the wall-clock time, not any candidate's problem. Results come back in input
+    order either way.
+    """
+
+    n = len(perts)
+    workers = max(1, min(processes, n))
+    started = time.monotonic()
+    logger.info(
+        "revert_targets: %s start (%d candidates, %d workers x %s threads)",
+        context.method,
+        n,
+        workers,
+        context.threads if context.threads is not None else "default",
+    )
+    step = max(1, n // 20)
+
+    def progress(done: int) -> None:
+        if done % step == 0 or done == n:
+            elapsed = time.monotonic() - started
+            logger.info(
+                "revert_targets: %d/%d candidates scored (%.1f min)",
+                done,
+                n,
+                elapsed / 60,
+            )
+
+    scores: list[_Scores] = []
+    if workers <= 1:
+        for pert in perts:
+            scores.append(_score_in(model, context, pert))
+            progress(len(scores))
+    else:
+        # ``spawn`` rather than ``fork``: a forked child would inherit the parent's open
+        # solver environment, which commercial backends do not support sharing.
+        from cobra.io import model_to_dict
+
+        ctx = multiprocessing.get_context("spawn")
+        payload = model_to_dict(model)
+        solver = model.solver.interface.__name__.split(".")[-1].replace(
+            "_interface", ""
+        )
+        with ctx.Pool(
+            processes=workers,
+            initializer=_init_worker,
+            initargs=(payload, solver, context),
+        ) as pool:
+            for result in pool.imap(_score_in_worker, perts, chunksize=1):
+                scores.append(result)
+                progress(len(scores))
+    return scores
 
 
 def _robust_score(
@@ -684,6 +950,8 @@ def revert_targets(
     parameter_k: float = 100.0,
     perturbation: Literal["gene", "reaction"] = "gene",
     transcript_separator: str | None = None,
+    processes: int = 1,
+    threads_per_worker: int | None = None,
 ) -> TargetRanking:
     """Rank knockouts by how well they revert the source state toward the target.
 
@@ -700,8 +968,18 @@ def revert_targets(
     scored, and how many were skipped is recorded rather than left invisible — and the tie
     structure of the scores, because ties are broken on ``target_id`` and a top-k slice taken
     inside a tie block is alphabetical rather than meaningful.
+
+    ``processes`` > 1 scores the candidates across that many worker processes, and
+    ``threads_per_worker`` caps the solver threads of every solve (in the serial loop too).
+    Candidates are independent problems, so neither changes what is solved; the thread cap is
+    recorded because a MIP solver's path, and so which of several equal optima it returns,
+    can depend on it. Total CPU use is at most ``processes * threads_per_worker``.
     """
 
+    if processes < 1:
+        raise ValueError("processes must be at least 1")
+    if threads_per_worker is not None and threads_per_worker < 1:
+        raise ValueError("threads_per_worker must be at least 1 or None")
     if method not in {"rmta", "mta", "mta_miqp", "rmta_continuous"}:
         raise ValueError(
             f"unknown method {method!r}; use 'rmta', 'mta', or 'rmta_continuous'"
@@ -779,21 +1057,22 @@ def revert_targets(
             model, reference_state, direction, target_rxns, reverse=True
         )
 
+        context = _ScoringContext(
+            reference=reference_state,
+            best_direction=best_direction,
+            worst_direction=worst_direction,
+            target_rxns=target_rxns,
+            method=method,
+            alpha=alpha,
+            epsilon=epsilon,
+            parameter_k=parameter_k,
+            threads=threads_per_worker,
+        )
+        all_scores = _score_all(model, perts, context, processes)
+
         scored: list[TargetScore] = []
         nonoptimal = 0
-        for pert in perts:
-            with apply_perturbation(model, pert):
-                scores = _score_knockout(
-                    model,
-                    reference_state,
-                    best_direction,
-                    worst_direction,
-                    target_rxns,
-                    method,
-                    alpha,
-                    epsilon,
-                    parameter_k,
-                )
+        for pert, scores in zip(perts, all_scores, strict=True):
             if scores.status != "optimal":
                 nonoptimal += 1
             scored.append(
@@ -824,6 +1103,9 @@ def revert_targets(
             "reference_provenance": reference_state.provenance,
             "n_targets": len(scored),
             "n_nonoptimal": nonoptimal,
+            "processes": processes,
+            "threads_per_worker": threads_per_worker,
+            "solver_settings": {k: dict(v) for k, v in SOLVER_SETTINGS.items()},
             "formulation": (
                 "published_valcarcel_2019"
                 if method == "rmta"
