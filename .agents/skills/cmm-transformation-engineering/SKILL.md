@@ -98,6 +98,9 @@ Use direct documented CMM analyses only when the user narrows the request to one
   `threads_per_worker` CPUs this process may use) and `threads_per_worker` (default `2`) are
   performance settings that do not change what is solved; leave the defaults unless the user
   limits the CPUs, and both are recorded with the run.
+- `miqp_work_limit` (default `10000.0` Gurobi work units) bounds each MTA MIQP
+  deterministically. Keep the default. If the report says some candidates stopped at the limit,
+  state how many and that their scores rest on an unproven solution (`miqp_proven_optimal = 0`).
 - The iMAT reference state is a MILP plus LP sampling, so it adds no solver requirement beyond
   the MIQP the search already needs.
 - **The report renderer needs `Rscript` and its packages.** That gate is on rendering only —

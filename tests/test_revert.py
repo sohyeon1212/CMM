@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 from cmm.core.flux_state import FluxState, reference_state_pfba
 from cmm.core.solvers import SolverCapabilityError
@@ -153,6 +155,7 @@ def test_continuous_approximation_gates_on_qp_solver(branched_model):
         ({"parameter_k": 0.0}, "parameter_k"),
         ({"processes": 0}, "processes"),
         ({"threads_per_worker": 0}, "threads_per_worker"),
+        ({"miqp_work_limit": float("nan")}, "miqp_work_limit"),
     ],
 )
 def test_revert_validates_public_parameters(branched_model, kwargs, message):
@@ -468,3 +471,35 @@ def test_solves_use_the_solver_defaults_and_leave_the_callers_settings(branched_
         "qp": {"presolve": "auto", "qp_method": "dual"},
         "miqp": {"presolve": "auto", "qp_method": "auto"},
     }
+
+
+@pytest.mark.requires_miqp
+def test_the_work_limited_solve_path_scores_exactly_as_optlang(branched_model):
+    # With a work limit the MIQP is solved and read back on Gurobi directly (optlang cannot
+    # represent the work-limit status); a solve that finishes must give the same floats.
+    reference, direction = _setup(branched_model)
+    limited = revert_targets(branched_model, None, reference, direction, method="rmta")
+    unlimited = revert_targets(
+        branched_model, None, reference, direction, method="rmta", miqp_work_limit=None
+    )
+    assert [(t.target_id, t.score, dict(t.detail)) for t in limited] == [
+        (t.target_id, t.score, dict(t.detail)) for t in unlimited
+    ]
+    assert limited.metadata["n_work_limited"] == 0
+    assert limited.metadata["miqp_work_limit"] == 10_000.0
+    assert unlimited.metadata["miqp_work_limit"] is None
+    assert all(t.detail["miqp_proven_optimal"] == 1.0 for t in limited.targets)
+
+
+@pytest.mark.requires_miqp
+def test_a_miqp_stopped_at_the_work_limit_is_scored_but_not_called_optimal(
+    branched_model,
+):
+    reference, direction = _setup(branched_model)
+    ranking = revert_targets(
+        branched_model, None, reference, direction, method="rmta", miqp_work_limit=0.0
+    )
+    assert ranking.metadata["n_work_limited"] == len(ranking.targets)
+    assert ranking.metadata["n_nonoptimal"] == 0
+    assert all(t.detail["miqp_proven_optimal"] == 0.0 for t in ranking.targets)
+    assert all(math.isfinite(t.score) for t in ranking.targets)

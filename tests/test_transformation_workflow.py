@@ -107,6 +107,7 @@ def test_source_and_target_must_differ():
         ({"imat_epsilon": 0.0}, "imat_epsilon"),
         ({"processes": -1}, "processes"),
         ({"threads_per_worker": 0}, "threads_per_worker"),
+        ({"miqp_work_limit": -1.0}, "miqp_work_limit"),
     ],
 )
 def test_invalid_values_are_rejected(overrides, message):
@@ -883,7 +884,16 @@ def test_mta_run_does_not_publish_three_copies_of_one_score(
     # The display name is unrelated to the component question and rides along wherever the
     # model names the thing being knocked out, so the guard is on the components, not on the
     # exact column set.
-    assert set(rows[0]) <= {"target_id", "target_name", "score", "rank"}
+    # The MIQP outcome columns describe the solve, not a score component.
+    assert set(rows[0]) <= {
+        "target_id",
+        "target_name",
+        "score",
+        "rank",
+        "miqp_proven_optimal",
+        "miqp_gap",
+    }
+    assert rows[0]["miqp_proven_optimal"] == 1.0
 
 
 @pytest.mark.requires_miqp

@@ -953,6 +953,19 @@ def _compose(
     # --- 4. Results --------------------------------------------------------------------
     parts.append("<h2>4. Results</h2>")
     parts.append("<h3>Ranking</h3>")
+    ranking_provenance = provenance.get("ranking_provenance") or {}
+    work_limited = int(ranking_provenance.get("n_work_limited") or 0)
+    if work_limited:
+        # An unproven MIQP still yields a score; the reader must know which ones those are.
+        parts.append(
+            "<div class='note'><strong>MIQP work limit.</strong> "
+            f"{work_limited} of {e(str(ranking_provenance.get('n_targets')))} candidates had an "
+            "MTA MIQP that stopped at the deterministic work limit of "
+            f"{e(str(ranking_provenance.get('miqp_work_limit')))} Gurobi work units before "
+            "optimality was proven. Their best solution found was scored; those rows have "
+            "<code>miqp_proven_optimal = 0</code> and their relative MIP gap in "
+            "<code>miqp_gap</code> in the ranking table.</div>"
+        )
     parts.append(panel("fig01_component_scores"))
     parts.append(panel("fig02_transformation_ranking"))
     columns = ["rank", "target_id"]
@@ -962,6 +975,8 @@ def _compose(
     for optional in ("bTS", "mTS", "wTS"):
         if optional in ranking[0]:
             columns.append(optional)
+    if work_limited and "miqp_proven_optimal" in ranking[0]:
+        columns.append("miqp_proven_optimal")
     top_rows: list[Mapping[str, Any]] = list(ranking)[:top_n]
     gene_level = provenance.get("perturbation") == "gene" and bool(
         gene_de or gene_states

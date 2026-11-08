@@ -129,6 +129,23 @@ class _Scores:
     worst: float
     robust: float
     status: str
+    #: Largest relative MIP gap over the candidate's MIQP solves (0 < gap <= MIPGap when
+    #: proven optimal); ``nan`` for a method without a MIQP or a failed solve.
+    miqp_gap: float = float("nan")
+
+
+def _miqp_detail(scores: _Scores) -> dict[str, float]:
+    """Per-candidate MIQP outcome as numeric detail columns.
+
+    ``miqp_proven_optimal`` is 1 when every MIQP solve was proven optimal and 0 when one stopped
+    at the work limit (its incumbent scored) or failed; ``miqp_gap`` is the largest
+    relative MIP gap, omitted when no gap is known.
+    """
+
+    detail = {"miqp_proven_optimal": 1.0 if scores.status == "optimal" else 0.0}
+    if not math.isnan(scores.miqp_gap):
+        detail["miqp_gap"] = scores.miqp_gap
+    return detail
 
 
 def _sign(x: float, tol: float = 1e-9) -> int:
@@ -163,6 +180,22 @@ SOLVER_SETTINGS: dict[str, dict[str, str]] = {
     "qp": {"presolve": "auto", "qp_method": "dual"},
     "miqp": {"presolve": "auto", "qp_method": "auto"},
 }
+
+#: Deterministic budget for one MTA MIQP, in Gurobi work units (~1 s of single-thread work,
+#: but a count of operations rather than a clock). Proving an MTA optimum can take far longer
+#: than finding it, and nothing else bounds a genome-scale run: one unproven candidate holds a
+#: worker indefinitely. A *work* limit, unlike a time limit, stops at the same point however
+#: loaded the machine is, so a run that hits it still reproduces exactly. The value is
+#: about twice the most any of the 18 MIQPs of nine Recon3D candidates needed to be proven optimal
+#: (4,936 units, 25 min on 2 threads; median ~600 units).
+#: A solve that reaches the budget keeps its incumbent, is reported as ``work_limit`` with its
+#: relative MIP gap, and is counted in ``n_work_limited``; it is not presented as optimal.
+#: Backends without a work limit (CPLEX, GLPK) solve without one.
+MIQP_WORK_LIMIT: float = 10_000.0
+
+#: Solve statuses whose solution is scored: optimal, or the best solution found within the
+#: MIQP work limit.
+_SCORED_STATUSES = frozenset({"optimal", "work_limit"})
 
 
 def _configure_solve(
@@ -307,11 +340,13 @@ def _mta_miqp(
     alpha: float,
     eps: Epsilon,
     threads: int | None = None,
-) -> tuple[dict[str, float], str]:
+    work_limit: float | None = None,
+) -> tuple[dict[str, float], str, float]:
     """Published MTA MIQP objective from COBRA Toolbox ``buildMTAproblemFromModel``.
 
     The objective is ``(1-alpha) * steady_L2 + alpha/2 * failed_changes``.  Constants are
     removed, so the implemented linear binary term is ``-alpha/2 * successful_changes``.
+    Returns the fluxes, the solve status and the relative MIP gap (``nan`` when unknown).
     """
 
     from optlang.symbolics import Zero, add
@@ -369,15 +404,76 @@ def _mta_miqp(
     terms.extend(-(alpha / 2.0) * z for z in switches)
     work.objective = prob.Objective(add(terms) if terms else Zero, direction="min")
     _configure_solve(work, "miqp", threads)  # a throwaway copy: nothing to restore
+    if work_limit is not None and _is_gurobi(work):
+        return _solve_gurobi_miqp(work, work_limit)
 
     # Probe feasibility without reading primals: for an infeasible MIQP (e.g. a lethal
     # knockout) Gurobi raises when reading ``.X``, which would abort the whole revert run.
     work.slim_optimize(error_value=float("nan"))
     if work.solver.status != "optimal":
-        return {}, _solve_status(work)
+        return {}, _solve_status(work), float("nan")
     solution = work.optimize()
     fluxes = {rid: float(v) for rid, v in solution.fluxes.items()}
-    return fluxes, solution.status
+    return fluxes, solution.status, _mip_gap(work)
+
+
+#: Gurobi's status code for a solve stopped by ``WorkLimit``. optlang's status table predates
+#: it, so optlang raises ``KeyError`` on any status query after such a solve.
+_GUROBI_WORK_LIMIT = 16
+
+
+def _is_gurobi(model: Model) -> bool:
+    return model.solver.interface.__name__.endswith("gurobi_interface")
+
+
+def _mip_gap(work: Model) -> float:
+    try:
+        return float(work.solver.problem.MIPGap)
+    except Exception:  # noqa: BLE001 - not every backend exposes a gap
+        return float("nan")
+
+
+def _solve_gurobi_miqp(
+    work: Model, work_limit: float
+) -> tuple[dict[str, float], str, float]:
+    """Solve the MIQP on Gurobi directly under ``work_limit``; return fluxes, status, gap.
+
+    This bypasses optlang only for the solve and the read-back, because optlang cannot
+    represent the work-limit status. The fluxes are read the way COBRApy builds
+    ``solution.fluxes`` (forward minus reverse primal), so an optimal solve returns the same
+    floats as the optlang path.
+    """
+
+    from optlang.gurobi_interface import _GUROBI_STATUS_TO_STATUS
+
+    grb = work.solver.problem
+    work.solver.update()
+    grb.Params.WorkLimit = work_limit
+    grb.optimize()
+    code = int(grb.Status)
+    if code == _GUROBI_WORK_LIMIT:
+        if grb.SolCount == 0:
+            return {}, "work_limit", float("nan")
+        status = "work_limit"
+    else:
+        status = _GUROBI_STATUS_TO_STATUS.get(code, f"gurobi_status_{code}")
+        if status != "optimal":
+            return (
+                {},
+                "infeasible" if status == "infeasible_or_unbounded" else status,
+                float("nan"),
+            )
+    variables = grb.getVars()
+    primal = dict(
+        zip(grb.getAttr("VarName", variables), grb.getAttr("X", variables), strict=True)
+    )
+    fluxes = {
+        rxn.id: float(
+            primal[rxn.forward_variable.name] - primal[rxn.reverse_variable.name]
+        )
+        for rxn in work.reactions
+    }
+    return fluxes, status, float(grb.MIPGap)
 
 
 def _transformation_score(
@@ -499,6 +595,7 @@ def _score_knockout(
     epsilon: Epsilon = DEFAULT_EPSILON,
     parameter_k: float = 100.0,
     threads: int | None = None,
+    work_limit: float | None = None,
 ) -> _Scores:
     """Score one candidate. Both direction maps are prepared once by the caller.
 
@@ -511,7 +608,7 @@ def _score_knockout(
 
     floor = _steady_floor(epsilon)
     if method in {"mta", "mta_miqp"}:
-        flux, status = _mta_miqp(
+        flux, status, gap = _mta_miqp(
             model,
             reference,
             best_direction,
@@ -519,8 +616,9 @@ def _score_knockout(
             alpha=alpha,
             eps=epsilon,
             threads=threads,
+            work_limit=work_limit,
         )
-        if status != "optimal":
+        if status not in _SCORED_STATUSES:
             return _Scores(
                 moma=float("-inf"),
                 best=float("-inf"),
@@ -531,10 +629,12 @@ def _score_knockout(
         ts = _transformation_score(
             flux, reference, best_direction, target_rxns, steady_floor=floor
         )
-        return _Scores(moma=ts, best=ts, worst=ts, robust=ts, status="optimal")
+        return _Scores(
+            moma=ts, best=ts, worst=ts, robust=ts, status=status, miqp_gap=gap
+        )
 
     if method == "rmta":
-        best_flux, best_status = _mta_miqp(
+        best_flux, best_status, best_gap = _mta_miqp(
             model,
             reference,
             best_direction,
@@ -542,11 +642,12 @@ def _score_knockout(
             alpha=alpha,
             eps=epsilon,
             threads=threads,
+            work_limit=work_limit,
         )
         moma_flux, moma_status = _mta_qp(
             model, reference, best_direction, target_rxns, 0.0, threads=threads
         )
-        worst_flux, worst_status = _mta_miqp(
+        worst_flux, worst_status, worst_gap = _mta_miqp(
             model,
             reference,
             worst_direction,
@@ -554,10 +655,12 @@ def _score_knockout(
             alpha=alpha,
             eps=epsilon,
             threads=threads,
+            work_limit=work_limit,
         )
         statuses = (best_status, moma_status, worst_status)
-        if any(status != "optimal" for status in statuses):
-            status = next(s for s in statuses if s != "optimal")
+        failed = [status for status in statuses if status not in _SCORED_STATUSES]
+        if failed:
+            status = failed[0]
             return _Scores(
                 moma=float("-inf"),
                 best=float("-inf"),
@@ -577,7 +680,15 @@ def _score_knockout(
         )
         robust = _robust_score(moma_ts, best_ts, worst_ts, parameter_k=parameter_k)
         return _Scores(
-            moma=moma_ts, best=best_ts, worst=worst_ts, robust=robust, status="optimal"
+            moma=moma_ts,
+            best=best_ts,
+            worst=worst_ts,
+            robust=robust,
+            status="work_limit" if "work_limit" in statuses else "optimal",
+            miqp_gap=max(
+                (gap for gap in (best_gap, worst_gap) if not math.isnan(gap)),
+                default=float("nan"),
+            ),
         )
 
     # Explicit legacy continuous approximation. It is intentionally not called rMTA.
@@ -639,6 +750,7 @@ class _ScoringContext:
     epsilon: Epsilon
     parameter_k: float
     threads: int | None
+    work_limit: float | None = None
 
 
 def _score_in(model: Model, context: _ScoringContext, pert: Perturbation) -> _Scores:
@@ -656,6 +768,7 @@ def _score_in(model: Model, context: _ScoringContext, pert: Perturbation) -> _Sc
             context.epsilon,
             context.parameter_k,
             context.threads,
+            context.work_limit,
         )
 
 
@@ -952,6 +1065,7 @@ def revert_targets(
     transcript_separator: str | None = None,
     processes: int = 1,
     threads_per_worker: int | None = None,
+    miqp_work_limit: float | None = MIQP_WORK_LIMIT,
 ) -> TargetRanking:
     """Rank knockouts by how well they revert the source state toward the target.
 
@@ -974,12 +1088,21 @@ def revert_targets(
     Candidates are independent problems, so neither changes what is solved; the thread cap is
     recorded because a MIP solver's path, and so which of several equal optima it returns,
     can depend on it. Total CPU use is at most ``processes * threads_per_worker``.
+
+    ``miqp_work_limit`` (Gurobi work units; ``None`` = no limit) caps each MTA MIQP; see
+    :data:`MIQP_WORK_LIMIT`. A candidate whose MIQP stops there is scored on its incumbent,
+    with ``miqp_proven_optimal = 0`` and its ``miqp_gap`` in the detail, and counted in the
+    metadata's ``n_work_limited``.
     """
 
     if processes < 1:
         raise ValueError("processes must be at least 1")
     if threads_per_worker is not None and threads_per_worker < 1:
         raise ValueError("threads_per_worker must be at least 1 or None")
+    if miqp_work_limit is not None and not (
+        math.isfinite(miqp_work_limit) and miqp_work_limit >= 0
+    ):
+        raise ValueError("miqp_work_limit must be a non-negative number or None")
     if method not in {"rmta", "mta", "mta_miqp", "rmta_continuous"}:
         raise ValueError(
             f"unknown method {method!r}; use 'rmta', 'mta', or 'rmta_continuous'"
@@ -1067,14 +1190,19 @@ def revert_targets(
             epsilon=epsilon,
             parameter_k=parameter_k,
             threads=threads_per_worker,
+            work_limit=miqp_work_limit,
         )
         all_scores = _score_all(model, perts, context, processes)
 
         scored: list[TargetScore] = []
         nonoptimal = 0
+        work_limited = 0
+        solves_miqp = method in {"rmta", "mta", "mta_miqp"}
         for pert, scores in zip(perts, all_scores, strict=True):
-            if scores.status != "optimal":
+            if scores.status not in _SCORED_STATUSES:
                 nonoptimal += 1
+            elif scores.status == "work_limit":
+                work_limited += 1
             scored.append(
                 TargetScore(
                     pert.target_id,
@@ -1083,6 +1211,7 @@ def revert_targets(
                         "bTS": scores.best,
                         "mTS": scores.moma,
                         "wTS": scores.worst,
+                        **(_miqp_detail(scores) if solves_miqp else {}),
                         **marker,
                     },
                     target_name=target_display_name(model, pert.target_id, pert.kind),
@@ -1103,6 +1232,8 @@ def revert_targets(
             "reference_provenance": reference_state.provenance,
             "n_targets": len(scored),
             "n_nonoptimal": nonoptimal,
+            "n_work_limited": work_limited,
+            "miqp_work_limit": miqp_work_limit if solves_miqp else None,
             "processes": processes,
             "threads_per_worker": threads_per_worker,
             "solver_settings": {k: dict(v) for k, v in SOLVER_SETTINGS.items()},

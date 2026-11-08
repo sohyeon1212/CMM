@@ -115,7 +115,7 @@ imat_delta=None, imat_beta=1.0, imat_epsilon=1.0, reference_samples=2000,
 reference_thinning=500, reference_seed=0, direction=DirectionConfig(),
 candidates=CandidateConfig(), method="mta", perturbation="gene", alpha=0.66,
 epsilon="per_reaction", parameter_k=100.0, validation=TransformationValidationConfig(),
-overwrite=False, processes=0, threads_per_worker=2)`. `imat_delta` must be set; the removed `reference_method`,
+overwrite=False, processes=0, threads_per_worker=2, miqp_work_limit=10000.0)`. `imat_delta` must be set; the removed `reference_method`,
 `reference_objective_fraction` and `epsilon_samples/_thinning/_seed` keys are rejected with
 the reason. `model_path` must be SBML (`.xml`/`.sbml`, optionally `.gz`); any other file is
 refused before the run with the conversion to use.
@@ -127,6 +127,14 @@ use is at most `processes * threads_per_worker`. Candidates are independent prob
 worker count changes wall-clock time, not any score; both values are recorded in the config and
 provenance, because a MIP solver's path, and so which of several equal optima it returns, can
 depend on the thread count.
+
+`miqp_work_limit` (default `10000.0`; `null`/`None` = no limit) caps each MTA MIQP in Gurobi
+deterministic work units, like production's `room_work_limit`: the same limit stops at the same
+point on a loaded or idle machine, so it does not break run-to-run reproducibility. The default
+is about twice the most any of 18 Recon3D MIQPs needed to be proven optimal (4,936 units). A
+candidate whose MIQP stops there is scored on its best solution, written with
+`miqp_proven_optimal = 0` and its `miqp_gap` in `transformation_ranking.csv`, counted in
+`ranking_provenance.n_work_limited`, and called out in the report. Other backends ignore it.
 
 `DirectionConfig(significance="ttest", p_value_cutoff=0.05, up_threshold=1.0,
 down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, top_n_changed=200,
@@ -801,9 +809,11 @@ from cmm.omics import discretize_expression, imat
 revert_targets(model, source_condition, reference_state, direction, *, targets=None,
                method="rmta", alpha=0.66, epsilon=DEFAULT_EPSILON, parameter_k=100.0,
                perturbation="gene", transcript_separator=None, processes=1,
-               threads_per_worker=None)
+               threads_per_worker=None, miqp_work_limit=10000.0)
 # processes>1 scores candidates in that many worker processes; threads_per_worker caps every
 # solve's solver threads (None = backend default). Neither changes what is solved.
+# miqp_work_limit: Gurobi work units per MTA MIQP (None = no limit); a stopped solve is scored
+# on its incumbent with detail miqp_proven_optimal=0 and miqp_gap, counted in n_work_limited.
 # epsilon: one float, or {reaction_id: epsilon}; ids missing from the map use 0.001
 discretize_expression(log2_table, *, delta, beta=1.0, genes=None)  # -> ExpressionStates
 imat(model, gene_states, *, epsilon=1.0)                             # -> IMATResult

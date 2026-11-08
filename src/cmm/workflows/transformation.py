@@ -278,6 +278,13 @@ class TransformationWorkflowConfig:
     #: Solver threads for every candidate solve. Recorded because a MIP solver's path, and
     #: so which of several equal optima it returns, can depend on it.
     threads_per_worker: int = 2
+    #: Deterministic budget, in Gurobi work units, for each MTA MIQP (``None`` = no limit). A
+    #: work unit counts operations, not seconds, so a solve stops at the same point however
+    #: loaded the machine is. A MIQP stopped here is scored on its best solution, flagged
+    #: ``miqp_proven_optimal = 0`` with its gap, and counted in the report. The default is about
+    #: twice the most any Recon3D MIQP needed to be proven optimal; see
+    #: ``cmm.features.revert.MIQP_WORK_LIMIT``.
+    miqp_work_limit: float | None = 10_000.0
 
     def __post_init__(self) -> None:
         for name in ("model_path", "source_expression_path", "target_expression_path"):
@@ -346,6 +353,10 @@ class TransformationWorkflowConfig:
             raise ValueError("threads_per_worker must be at least 1")
         if self.processes < 1:
             raise ValueError("processes must be at least 1, or 0 to detect")
+        if self.miqp_work_limit is not None and not (
+            math.isfinite(self.miqp_work_limit) and self.miqp_work_limit >= 0
+        ):
+            raise ValueError("miqp_work_limit must be a non-negative number or null")
         self.direction.validate()
         self.candidates.validate(self.perturbation)
         self.validation.validate()
@@ -450,6 +461,7 @@ class TransformationWorkflowConfig:
             "explain_top_n": self.explain_top_n,
             "processes": self.processes,
             "threads_per_worker": self.threads_per_worker,
+            "miqp_work_limit": self.miqp_work_limit,
             # Stated on every run so a reader never has to infer them.
             "reference_state_deviations": list(REFERENCE_STATE_DEVIATIONS),
         }
@@ -1077,11 +1089,21 @@ def run_transformation_target_discovery(
             transcript_separator=config.transcript_separator,
             processes=config.processes,
             threads_per_worker=config.threads_per_worker,
+            miqp_work_limit=config.miqp_work_limit,
         )
         # Only rMTA computes bTS, mTS and wTS as separate quantities. For MTA the same score
         # is returned in all four slots, so emitting them as columns would present one number
         # as three independent measurements that happen to agree.
-        components = ("bTS", "mTS", "wTS") if config.method == "rmta" else ()
+        components: tuple[str, ...] = (
+            ("bTS", "mTS", "wTS") if config.method == "rmta" else ()
+        )
+        # Whether each candidate's MIQP solves were proven optimal or stopped at the
+        # deterministic work limit with the incumbent scored (``revert.MIQP_WORK_LIMIT``).
+        components += (
+            ("miqp_proven_optimal", "miqp_gap")
+            if config.method in {"rmta", "mta", "mta_miqp"}
+            else ()
+        )
 
         # The name column appears only when something named a target, so a reconstruction
         # that names nothing and a run without an annotation write the table they always did.
@@ -1471,6 +1493,7 @@ def _epsilon_sweep(model, reference, direction, candidates, config, base_rows):
             transcript_separator=config.transcript_separator,
             processes=config.processes,
             threads_per_worker=config.threads_per_worker,
+            miqp_work_limit=config.miqp_work_limit,
         )
         for index, target in enumerate(ranking.sorted().targets):
             out.append(
