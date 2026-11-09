@@ -44,7 +44,7 @@ CO2-supplemented condition. Secretion is never restricted either way.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 import math
 import warnings
@@ -148,6 +148,18 @@ def uncontrolled_uptake(model: Model) -> tuple[str, ...]:
             for reaction in model.boundary
             if reaction.id not in exchanges and permits_uptake(reaction)
         )
+    )
+
+
+def uncontrolled_uptake_message(reaction_ids: Sequence[str]) -> str:
+    """The interpretation both workflows attach to their ``uptake_outside_exchanges`` check."""
+
+    if not reaction_ids:
+        return "every boundary reaction that permits uptake is an exchange"
+    return (
+        f"{len(reaction_ids)} sink/demand reaction(s) outside model.exchanges permit "
+        "uptake; a medium does not constrain them, so set their bounds in the condition "
+        "if it should exclude them"
     )
 
 

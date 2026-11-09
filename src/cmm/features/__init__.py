@@ -6,6 +6,8 @@ from cmm.features._perturbation import (
     blocked_reactions_for_genes,
     gene_perturbations,
     grouped_gene_perturbations,
+    knockout_perturbations,
+    knockout_unit_id,
     perturbation_provenance,
     reaction_perturbations,
 )
@@ -155,6 +157,8 @@ __all__ = [
     "fvseof",
     "gene_perturbations",
     "grouped_gene_perturbations",
+    "knockout_perturbations",
+    "knockout_unit_id",
     "knockout_comparison",
     "moma",
     "perturbation_provenance",

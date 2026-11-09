@@ -8,6 +8,13 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **SC-01 flags sinks a medium cannot reach.** A new preflight check,
+  `uptake_outside_exchanges`, lists boundary reactions outside `model.exchanges` that still
+  permit uptake after the medium and condition are applied, and the run summary repeats it as a
+  warning. A Recon-style model (Recon3D ships 95 sinks at -1000) no longer runs as if the medium
+  governed every supply. SC-02 had the same check; both now share its wording
+  (`cmm.core.media.uncontrolled_uptake_message`).
+
 - **SC-01 can knock out a gene's transcripts together.** `transcript_separator="."` makes the
   gene-level single-knockout screen treat every `<entrez>.<n>` transcript of a Recon-style
   model as one knockout, and groups `gene_knockout_mapping.csv` the same way. Without it, a gene
@@ -232,6 +239,12 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Changed
 
+- **One transcript-grouping rule for every screen.** `cmm.features.knockout_unit_id` is the
+  single place a transcript id is reduced to its gene (`'6487.1'` -> `'6487'`). SC-01's
+  single-knockout enumeration and `gene_knockout_mapping.csv`, `revert_targets`, and SC-02 all
+  go through it and `knockout_perturbations`, so the two workflows cannot drift to different
+  knockout units on the same model. Results are unchanged.
+- The documented default of SC-01's `room_work_limit` is corrected to the code's `500.0`.
 - **OptKnock and RobustKnock now have a one-hour budget by default** (`max_seconds=3600.0`,
   workflow `strain_design_max_seconds`). A search that legitimately needs longer returns its
   designs so far, marked incomplete, instead of running to the end; pass `None`/`null` or a

@@ -53,3 +53,30 @@ def test_moma_baseline_scores_grouped_genes(transcript_model):
         transcript_model, source, source, transcript_separator="."
     )
     assert {t.target_id for t in ranking} == {"t1", "t2", "t3"}
+
+
+def test_production_and_transformation_enumerate_the_same_knockout_units(
+    transcript_model,
+):
+    from cmm.features import knockout_perturbations
+    from cmm.features._perturbation import knockout_ids
+    from cmm.workflows import production
+
+    units = {
+        unit_id for unit_id, *_ in production._knockout_units(transcript_model, ".")
+    }
+    assert units == knockout_ids(transcript_model, "gene", transcript_separator=".")
+    screened = {
+        p.target_id
+        for p in knockout_perturbations(
+            transcript_model, "gene", transcript_separator="."
+        )
+    }
+    _, record = revert_candidates(transcript_model, transcript_separator=".")
+    mapping = production._gene_knockout_mapping(
+        transcript_model, transcript_separator="."
+    ).to_frame()
+    active = set(mapping.loc[~mapping["inert"].astype(bool), "gene_id"])
+    # Both workflows see the same non-inert units: t1, t2 and t3.
+    assert screened == active == {"t1", "t2", "t3"}
+    assert record["transcript_separator"] == "."

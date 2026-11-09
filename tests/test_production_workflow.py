@@ -1742,7 +1742,9 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
     )
     perturbation = Perturbation("g1", "gene", ("SOURCE_A",))
     monkeypatch.setattr(
-        production, "gene_perturbations", lambda model, genes=None: [perturbation]
+        production,
+        "knockout_perturbations",
+        lambda model, kind, targets=None, **kwargs: [perturbation],
     )
 
     def fake_batch(model, reference, perturbations, *, method, **kwargs):
@@ -2103,3 +2105,59 @@ def test_production_annotation_labels_grouped_genes_from_transcript_ids(
     names = production._read_gene_annotation(path)
     assert production._annotated_name("8639", names) == "AOC3"
     assert production._annotated_name("8639.2", names) == "AOC3"
+
+
+@pytest.mark.parametrize("open_sink", [True, False])
+def test_production_flags_sinks_a_medium_cannot_reach(
+    toy_model, tmp_path, monkeypatch, open_sink: bool
+) -> None:
+    substrate = toy_model.reactions.SOURCE_A
+    source_metabolite = next(iter(substrate.metabolites))
+    substrate.add_metabolites({source_metabolite: -2.0})
+    substrate.bounds = (-10.0, 1000.0)
+    source_metabolite.formula = "C"
+    # A Recon-style sink: outside model.exchanges, so no medium governs it.
+    sink_metabolite = Metabolite("side_c", formula="C", compartment="c")
+    toy_model.add_boundary(
+        sink_metabolite,
+        type="sink",
+        reaction_id="SK_side_c",
+        lb=-1000.0 if open_sink else 0.0,
+        ub=1000.0,
+    )
+    source = tmp_path / "source.xml"
+    source.write_bytes(b"<sbml/>\n")
+    monkeypatch.setattr(production, "read_sbml_model", lambda path: toy_model.copy())
+    monkeypatch.setattr(
+        production,
+        "write_sbml_model",
+        lambda model, path: Path(path).write_text("<sbml/>\n", encoding="utf-8"),
+    )
+    config = ProductionWorkflowConfig(
+        model_path=source,
+        product="PRODUCT",
+        substrate="SOURCE_A",
+        output_dir=tmp_path / "run",
+        run_single_knockout=False,
+        run_strain_design=False,
+        run_amplification=False,
+        validation=ValidationConfig(enabled=False),
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_production_target_discovery(config)
+
+    record = next(
+        item for item in result.preflight if item.check == "uptake_outside_exchanges"
+    )
+    summary_warnings = production._summary_warnings(result)
+    flagged = [text for text in summary_warnings if "outside the medium" in text]
+    if open_sink:
+        assert record.status == "warning"
+        assert record.value == {"n": 1, "reactions": ["SK_side_c"]}
+        assert len(flagged) == 1
+    else:
+        assert record.status == "pass"
+        assert record.value == {"n": 0, "reactions": []}
+        assert flagged == []

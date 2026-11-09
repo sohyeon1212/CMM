@@ -169,6 +169,16 @@ def gene_perturbations(
     return PerturbationList(perts, inert_dropped=dropped)
 
 
+def knockout_unit_id(gene_id: str, separator: str | None) -> str:
+    """The knockout unit a gene id belongs to: the id itself, or its part before ``separator``.
+
+    This is the single grouping rule for transcript-like ids (``'6487.1'`` -> ``'6487'``). Every
+    screen and workflow that groups transcripts calls it, so they always agree on the units.
+    """
+
+    return gene_id.split(separator, 1)[0] if separator else gene_id
+
+
 def grouped_gene_perturbations(
     model: Model,
     separator: str,
@@ -187,7 +197,7 @@ def grouped_gene_perturbations(
         raise ValueError("separator must not be empty")
     grouped: dict[str, list[str]] = {}
     for gene in model.genes:
-        base = gene.id.split(separator, 1)[0]
+        base = knockout_unit_id(gene.id, separator)
         grouped.setdefault(base, []).append(gene.id)
     selected = set(str(gene) for gene in genes) if genes is not None else None
     if selected is not None:
@@ -243,9 +253,7 @@ def knockout_ids(
 
     if perturbation == "reaction":
         return {reaction.id for reaction in model.reactions}
-    if transcript_separator:
-        return {gene.id.split(transcript_separator, 1)[0] for gene in model.genes}
-    return {gene.id for gene in model.genes}
+    return {knockout_unit_id(gene.id, transcript_separator) for gene in model.genes}
 
 
 def reaction_perturbations(

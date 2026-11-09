@@ -60,11 +60,8 @@ from cmm.core.provenance import run_provenance
 from cmm.features._perturbation import (
     Perturbation,
     apply_perturbation,
-    gene_perturbations,
-    grouped_gene_perturbations,
     knockout_perturbations,
     perturbation_provenance,
-    reaction_perturbations,
     target_display_name,
 )
 from cmm.omics.differential import DirectionMap
@@ -1151,14 +1148,9 @@ def revert_targets(
 
         target_rxns = _target_reactions(model, reference_state)
 
-        if perturbation == "gene":
-            perts: Sequence[Perturbation] = (
-                grouped_gene_perturbations(model, transcript_separator, targets)
-                if transcript_separator
-                else gene_perturbations(model, targets)
-            )
-        else:
-            perts = reaction_perturbations(model, targets)
+        perts: Sequence[Perturbation] = knockout_perturbations(
+            model, perturbation, targets, transcript_separator=transcript_separator
+        )
 
         # A ``rmta_continuous`` run is not rMTA. The method string and the ``formulation``
         # tag say so, but a bare ``to_frame().to_csv()`` carries neither — so the marker also

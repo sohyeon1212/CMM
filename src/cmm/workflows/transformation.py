@@ -39,7 +39,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, cast
 
 from cmm.core.condition import Condition
-from cmm.core.media import Medium, permits_uptake, uncontrolled_uptake
+from cmm.core.media import (
+    Medium,
+    permits_uptake,
+    uncontrolled_uptake,
+    uncontrolled_uptake_message,
+)
 
 if TYPE_CHECKING:  # heavy imports stay out of module import time
     import pandas as pd
@@ -972,11 +977,7 @@ def run_transformation_target_discovery(
             "uptake_outside_exchanges",
             not sinks_open,
             {"n": len(sinks_open), "reactions": list(sinks_open)},
-            f"{len(sinks_open)} sink/demand reaction(s) outside model.exchanges permit "
-            "uptake; a medium does not constrain them, so set their bounds in the condition "
-            "if it should exclude them"
-            if sinks_open
-            else "every boundary reaction that permits uptake is an exchange",
+            uncontrolled_uptake_message(sinks_open),
         )
 
         growth = model.slim_optimize()

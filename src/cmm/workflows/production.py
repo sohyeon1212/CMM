@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wasserstein_distance
 
+from cmm.core.media import uncontrolled_uptake, uncontrolled_uptake_message
 from cmm.core import (
     Condition,
     FluxRange,
@@ -64,9 +65,8 @@ from cmm.features import (
     flux_response,
     fseof,
     fvseof,
-    gene_perturbations,
-    grouped_gene_perturbations,
-    reaction_perturbations,
+    knockout_perturbations,
+    knockout_unit_id,
     optknock,
     production_envelope,
     random_flux_sampling,
@@ -933,24 +933,14 @@ def _run_production_target_discovery(
     single_metadata: dict[str, object] = {}
     if config.run_single_knockout:
         _stage(f"single-{config.knockout_level}: enumerating perturbations")
-        if config.knockout_level == "reaction":
-            enumerated = reaction_perturbations(
-                working,
-                reactions=config.single_knockout_reactions,
-            )
-        else:
-            enumerated = (
-                grouped_gene_perturbations(
-                    working,
-                    config.transcript_separator,
-                    config.single_knockout_genes,
-                )
-                if config.transcript_separator
-                else gene_perturbations(
-                    working,
-                    genes=config.single_knockout_genes,
-                )
-            )
+        enumerated = knockout_perturbations(
+            working,
+            config.knockout_level,
+            config.single_knockout_reactions
+            if config.knockout_level == "reaction"
+            else config.single_knockout_genes,
+            transcript_separator=config.transcript_separator,
+        )
         if not enumerated:
             raise ProductionWorkflowError(
                 f"single-{config.knockout_level} screening found no knockout "
@@ -1427,6 +1417,17 @@ def _preflight_records(
             ),
         ),
     ]
+    # A medium reaches model.exchanges only. Sinks open for uptake (Recon3D ships 95 at -1000)
+    # still feed the network, so a model carrying them is flagged rather than run silently.
+    sinks_open = uncontrolled_uptake(model)
+    records.append(
+        PreflightRecord(
+            "uptake_outside_exchanges",
+            "warning" if sinks_open else "pass",
+            {"n": len(sinks_open), "reactions": list(sinks_open)},
+            uncontrolled_uptake_message(sinks_open),
+        )
+    )
     return tuple(records)
 
 
@@ -1547,12 +1548,9 @@ def _knockout_units(
 
     groups: dict[str, list] = {}
     for gene in model.genes:
-        key = (
-            gene.id.split(transcript_separator, 1)[0]
-            if transcript_separator
-            else gene.id
+        groups.setdefault(knockout_unit_id(gene.id, transcript_separator), []).append(
+            gene
         )
-        groups.setdefault(key, []).append(gene)
     units = []
     for key in sorted(groups):
         members = sorted(groups[key], key=lambda item: item.id)
@@ -4450,6 +4448,9 @@ def _summary_warnings(result: ProductionWorkflowResult) -> list[str]:
             "The model medium was used as loaded; exchange bounds may encode an undocumented "
             "condition and should be reviewed before publication."
         )
+    for record in result.preflight:
+        if record.check == "uptake_outside_exchanges" and record.status == "warning":
+            warnings.append(f"Boundary uptake outside the medium: {record.message}.")
     if result.medium_application.dropped:
         warnings.append(
             "The requested medium omitted unavailable component(s): "

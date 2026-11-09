@@ -242,7 +242,7 @@ scan_fraction_min=0.1, scan_fraction_max=0.9, fvseof_biomass_fraction=0.95,
 run_amplification_loop_diagnostic=True, amplification_loop_diagnostic_top_n=20,
 loopless_capacity_ratio_threshold=0.1, loopless_algorithm="fastSNP",
 validation=ValidationConfig(), overwrite=False,
-batch_processes=0, batch_threads_per_worker=6, room_work_limit=1000.0,
+batch_processes=0, batch_threads_per_worker=6, room_work_limit=500.0,
 gene_annotation_path=None)`.
 
 `transcript_separator` (gene level only; default `None`) makes the single-knockout screen knock
@@ -295,7 +295,7 @@ number of parallel workers for the MOMA and ROOM batch screens. `batch_threads_p
 most `batch_processes * batch_threads_per_worker`. These are performance settings and do not
 change the scientific result.
 
-`room_work_limit` (default `1000.0`; `null`/`None` = no limit) caps each individual ROOM MILP
+`room_work_limit` (default `500.0`; `null`/`None` = no limit) caps each individual ROOM MILP
 perturbation in the batch screen by Gurobi deterministic work units. Unlike wall-clock time
 limits, work units are hardware-independent, so the same limit produces the same termination
 point on any machine — this is critical for reproducibility. A perturbation that hits the limit
