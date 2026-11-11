@@ -14,7 +14,21 @@ The run needs all three:
 1. The exact model path. Preflight loads it and computes the model id/fingerprint; do not ask
    the user to supply a hash.
 2. The product **exchange reaction ID**.
-3. One explicit condition: medium, substrate exchange and uptake bound, oxygen exchange and aeration bound, plus any other changed bounds.
+3. One explicit biological condition: medium, substrate exchange and uptake bound, oxygen
+   exchange and aeration bound, plus any other changed bounds.
+
+"Condition" in item 3 is the biological setting, not the config key of the same name. In the
+config it is carried by two fields, and each bound is written exactly once:
+
+- `medium` sets every uptake bound it lists, including substrate and oxygen. When a preset
+  already states the requested condition (for example `glucose_anaerobic`: glucose uptake 10,
+  oxygen uptake 0), `medium` alone is the complete condition and `condition` stays `null`.
+- `condition` holds only bounds the medium does not already express: a different substrate
+  rate, a forced secretion, a closed by-product exchange. Do not restate the medium's exchanges
+  there. Even a bound that looks equivalent (an upper bound closed to 0 on an uptake exchange)
+  changes the linear program, and the pFBA reference flux is one of many optima: a different but
+  equivalent-looking problem can return a different reference and move every downstream ranking.
+  Preflight warns when `condition` touches an exchange the medium sets.
 
 If these values are already explicit and internally consistent, proceed without asking the user
 to reconfirm them. Ask only about missing or ambiguous values that would change the scientific
@@ -70,9 +84,12 @@ Use direct documented CMM analyses only when the user narrows the request to one
   passes that same seed to OptKnock and RobustKnock, and both result provenances must record it.
   Do not omit the field and let `straindesign` generate a hidden per-call seed; that can change
   MILP search paths, returned solution pools, and runtime between otherwise identical runs.
-- Keep `strain_design_max_seconds` set (default 3600). `straindesign` can re-solve one MILP
-  forever without output; a search cut at the limit is `straindesign_search_complete=false`
-  and its designs are an open list, never a ranking.
+- Keep the strain-design search bounded by `strain_design_work_limit` (default; Gurobi work
+  units summed over the whole search) with `strain_design_threads` fixed. `straindesign` can
+  re-solve one MILP forever without output. A work limit stops at the same point on any
+  machine, so leave `strain_design_max_seconds` at `null` unless the user asks for a wall-clock
+  safety stop: a search a clock ends is not reproducible. A search cut at either limit is
+  `straindesign_search_complete=false`, and its designs are an open list, never a ranking.
 - The `nature-r` renderer requires `Rscript` and packages meeting the renderer's compatible
   minimum versions. Restore `renv.lock` from the matching source revision when exact
   publication reproduction is required; CI verifies that locked environment. Treat a missing

@@ -234,7 +234,8 @@ single_knockout_reactions=None, transcript_separator=None,
 top_single_knockouts_per_method=5, viability_fraction=0.1,
 product_improvement_tolerance=1e-6, run_strain_design=True, max_knockouts=3,
 optknock_max_solutions=5, robustknock_max_solutions=8, design_min_growth=0.05,
-strain_design_seed=0, strain_design_max_seconds=3600.0, actionable_designs_only=True,
+strain_design_seed=0, strain_design_work_limit=50000.0, strain_design_threads=8,
+strain_design_max_seconds=None, actionable_designs_only=True,
 run_amplification=True, fseof_steps=10,
 fvseof_steps=10,
 top_amplification_targets_per_method=10,
@@ -262,10 +263,15 @@ sampling=SamplingConfig())`.
 are rejected). The workflow forwards the same value to OptKnock and RobustKnock. It is distinct
 from `validation.sampling.seed`; both must remain explicit in a publication config.
 
-`strain_design_max_seconds` (default `3600.0`; `null`/`None` = no limit) is the wall-clock
-budget of each OptKnock and RobustKnock search; see the strain-design reference below for
-what a search cut at the limit returns. It must be a positive, finite number (booleans and
-strings are rejected).
+`strain_design_work_limit` (default `50000.0` Gurobi work units, summed over every MILP of one search) bounds each OptKnock and RobustKnock search, and `strain_design_threads` (default `8`) fixes Gurobi's thread count for those MILPs, on which the work count depends. `strain_design_max_seconds` (default `null`) is an optional wall-clock safety stop for
+each search. The two cannot both be `null`. See the strain-design reference below for what a
+search cut at a limit returns. Both limits must be positive, finite numbers and the thread
+count a positive integer (booleans and strings are rejected).
+
+The `condition` field holds only bounds the `medium` does not already set. When a medium
+preset states the requested condition, `condition` stays `null`; restating a medium exchange
+there changes the LP even when it looks equivalent, and preflight reports it as
+`condition_overlaps_medium`.
 
 The two capacity limits must cover the independent candidate pools. With the defaults,
 `amplification_loop_diagnostic_top_n >= 2 * top_amplification_targets_per_method` and
@@ -301,10 +307,8 @@ limits, work units are hardware-independent, so the same limit produces the same
 point on any machine — this is critical for reproducibility. A perturbation that hits the limit
 returns `status="work_limit"` with the best feasible solution found and its `mip_gap` recorded.
 The limit applies only to batch ROOM screens; single `room()` and `knockout_comparison()` calls
-are unaffected. On the iML1515 genome-scale model, ~81% of perturbations solve optimally within
-work < 500, and the remaining ~19% do not reach optimality even at work = 2000 (MIP gaps
-8–59%), so a limit of 1000 captures all solvable problems without wasting time on intractable
-ones.
+are unaffected. The batch screens run with solver presolve set to `"auto"`; see
+`batch_comparison` below.
 
 `ProductionWorkflowConfig.from_json(path)` reads UTF-8 JSON; relative `model_path` and
 `output_dir` values resolve from the config file's directory. `from_mapping(...)` parses nested
@@ -588,7 +592,8 @@ batch_comparison(model, reference, perturbations, *, method="moma_l2",
                  room_use_case="lethality", delta=None, epsilon=None,
                  objective_reaction=None, product_reaction=None,
                  processes=0, threads_per_worker=None,
-                 room_work_limit=None)  # -> BatchComparisonResult
+                 room_work_limit=None, room_linear=False,
+                 presolve="auto")  # -> BatchComparisonResult
 moma(model, reference, *, linear=False)
 room(model, reference, *, linear=False, use_case="flux_prediction",
      delta=None, epsilon=None)
@@ -661,10 +666,10 @@ from cmm.features import optknock, robustknock
 
 optknock(model, product, *, biomass=None, max_knockouts=3, max_solutions=5,
          min_growth=0.05, condition=None, actionable_only=True, seed=0,
-         max_seconds=3600.0)
+         max_seconds=None, work_limit=50000.0, threads=8)
 robustknock(model, product, *, biomass=None, max_knockouts=3, max_solutions=8,
             min_growth=0.05, condition=None, actionable_only=True, seed=0,
-            max_seconds=3600.0)
+            max_seconds=None, work_limit=50000.0, threads=8)
 ```
 
 `StrainDesignResult`: `.designs`, `.best()`. `StrainDesign`: `.knockouts`, `.growth`,
@@ -677,16 +682,29 @@ the `straindesign` MILP search. The result records it in `metadata["seed"]`,
 without explicit forwarding, `straindesign` generates a random seed for each call, so otherwise
 identical runs can follow different MILP paths and return different finite solution pools.
 
-`max_seconds` (default `3600.0`; `None` = no limit) is passed to `straindesign` as its
-`time_limit`. Without it a search can run forever: `straindesign` 1.18 re-solves one MILP
+`work_limit` (default `STRAIN_DESIGN_WORK_LIMIT`, `50000.0`) bounds the whole search by
+Gurobi deterministic work units, summed over every MILP `straindesign` solves, and `threads`
+(default `STRAIN_DESIGN_THREADS`, `8`) fixes Gurobi's thread count for them, on which the work
+count depends. Without a bound a search can run forever: `straindesign` 1.18 re-solves one MILP
 indefinitely when its "minimise interventions" step is numerically infeasible, and a
-1,440-reaction model sat in that state for 24 hours with no output. A search that reaches
-the limit returns the designs found so far, emits a `UserWarning`, and records
-`straindesign_time_limit_reached=True`, `straindesign_search_complete=False`,
-`straindesign_search_elapsed_s` and `max_seconds` in `metadata["parameters"]`. The
-elapsed time includes preprocessing, so a search that finished just inside its limit can be
-reported as cut - the safe error. Never rank or publish a cut search as if it were
-complete: the production workflow marks it `partial` and withholds its recommendations.
+1,440-reaction model sat in that state for 24 hours with no output. `straindesign` has no work
+limit and crashes on Gurobi's work-limit status, so CMM wraps its Gurobi backend for the
+duration of the search: each MILP gets the remaining budget as `WorkLimit`, and a work-limit
+stop ends the loop the way `straindesign`'s own clock would. A work limit stops at the same
+point on a busy or idle machine, so a search cut there still reproduces exactly. A search that
+reaches it returns the designs found so far, emits a `UserWarning`, and records
+`straindesign_work_limit_reached=True`, `straindesign_search_complete=False`,
+`straindesign_work_used`, `straindesign_n_milp_solves` and `straindesign_threads` in
+`metadata["parameters"]`.
+
+`max_seconds` (default `None`) is an optional wall-clock safety stop passed to `straindesign`
+as its `time_limit`; a search it ends records `straindesign_time_limit_reached=True` and is not
+reproducible. The elapsed time includes preprocessing, so a search that finished just inside
+the clock can be reported as cut - the safe error. Backends without a work limit (CPLEX, GLPK,
+SCIP) are bounded by `max_seconds` alone, which falls back to `3600.0` when it is `None`, with a
+`UserWarning`. `work_limit` and `max_seconds` cannot both be `None`. Never rank or publish a
+cut search as if it were complete: the production workflow marks it `partial` and withholds
+its recommendations.
 
 **Rank by `guaranteed_product`, never `max_product`.** A design is only valuable if the cell
 *cannot* maximize growth without producing; `max_product` is what the cell could do if it

@@ -17,7 +17,7 @@ import io
 import math
 import time
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from dataclasses import field
 from importlib.metadata import version as package_version
@@ -46,11 +46,53 @@ STRAIN_DESIGN_SEED_MAX = 2_000_000_000
 # Wall-clock budget for one OptKnock/RobustKnock search.  straindesign takes no time limit
 # unless it is given one, and its default 'best' approach can re-solve one MILP forever (see
 # ``_search_designs``), so "no limit" is not a search that is merely slow.  Where the search
-# terminated, a 1,440-reaction model took 4-5 minutes.
+# terminated, a 1,440-reaction model took 4-5 minutes.  On Gurobi the deterministic
+# ``STRAIN_DESIGN_WORK_LIMIT`` bounds the search instead; this clock is then an optional
+# safety stop, and is used only on backends without a work limit.
 STRAIN_DESIGN_MAX_SECONDS = 3600.0
+
+# Deterministic budget for one whole OptKnock/RobustKnock search, in Gurobi work units,
+# summed over every MILP straindesign solves in that search.  A wall-clock limit stops at a
+# different point on a busier machine, so two runs of one config can return different design
+# lists; a work limit stops at the same point however loaded the machine is.
+# Measured on iML1515 succinate (3 knockouts, 8 threads): a complete OptKnock search used
+# 24,995 units; RobustKnock used 45,864 for its first solution and 61,411 without finishing.
+# 50,000 completes that OptKnock search with ~2x headroom and keeps RobustKnock's first
+# solution; a RobustKnock search that exhausts it reports search_complete=False.
+STRAIN_DESIGN_WORK_LIMIT: float = 50_000.0
+
+# Gurobi threads for the strain-design MILPs.  A MIP's search path, and so its work count,
+# depends on the thread count; straindesign sets none, which makes Gurobi use every core it
+# sees.  Fixing it makes the work budget mean the same search on every machine.
+STRAIN_DESIGN_THREADS: int = 8
 
 # What straindesign reports when its own clock ended the search.
 _TIME_LIMIT_STATUSES = frozenset({"time_limit", "time_limit_w_sols"})
+
+
+def validate_work_limit(value: object, name: str = "work_limit") -> None:
+    """Accept ``None`` (no limit) or a positive, finite number of Gurobi work units."""
+
+    if value is None:
+        return
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(
+            f"{name} must be a positive, finite number of Gurobi work units, or None"
+        )
+
+
+def validate_threads(value: object, name: str = "threads") -> None:
+    """Accept ``None`` (backend default) or a positive integer."""
+
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, or None")
 
 
 def validate_max_seconds(value: object, name: str = "max_seconds") -> None:
@@ -183,6 +225,90 @@ class _SearchOutcome(NamedTuple):
     status: str
     elapsed_s: float
     time_limit_reached: bool
+    work_limit_applied: bool = False
+    work_limit_reached: bool = False
+    work_used: float | None = None
+    n_milp_solves: int | None = None
+
+
+#: Gurobi's status code for a solve stopped by ``WorkLimit``.  straindesign 1.18 predates it
+#: and raises ``Exception('Status code 16 not yet handeld.')``.
+_GUROBI_WORK_LIMIT = 16
+
+
+class _WorkBudget:
+    """Work spent so far in one strain-design search, shared by all its MILP solves."""
+
+    def __init__(self, limit: float, threads: int | None) -> None:
+        self.limit = limit
+        self.threads = threads
+        self.used = 0.0
+        self.n_solves = 0
+        self.reached = False
+
+    def remaining(self) -> float:
+        # Gurobi rejects a zero WorkLimit; a token budget makes the next solve stop at once,
+        # which straindesign then reads as the end of its search.
+        return max(self.limit - self.used, 1e-6)
+
+
+@contextlib.contextmanager
+def _gurobi_work_budget(budget: _WorkBudget) -> Iterator[None]:
+    """Make straindesign's Gurobi backend stop on one cumulative work budget.
+
+    straindesign drives its own loop of MILP solves and gives each one the *remaining wall
+    time* through ``set_time_limit``; it has no work limit and crashes on Gurobi's
+    work-limit status.  For the duration of one search this replaces the two backend methods
+    involved:
+
+    - ``set_time_limit`` keeps any wall-clock limit as given and, on a MILP, also sets
+      ``WorkLimit`` to what is left of the search's budget and fixes ``Threads``;
+    - ``solve`` adds each MILP's ``Work`` to the budget and maps a work-limit stop to
+      straindesign's own time-limit statuses (with or without an incumbent), which end its
+      loop exactly as its clock would.
+
+    Nothing else in straindesign changes.  The originals are restored on exit.
+    """
+
+    from straindesign import gurobi_interface as gi
+    from straindesign.names import TIME_LIMIT, TIME_LIMIT_W_SOL
+
+    backend = gi.Gurobi_MILP_LP
+    original_set_time_limit = backend.set_time_limit
+    original_solve = backend.solve
+
+    def set_time_limit(self, t):  # type: ignore[no-untyped-def]
+        if budget.threads is not None:
+            self.params.Threads = budget.threads
+        if self.IsMIP:
+            self.params.WorkLimit = budget.remaining()
+        original_set_time_limit(self, t)
+
+    def solve(self):  # type: ignore[no-untyped-def]
+        if not self.IsMIP:
+            return original_solve(self)
+        try:
+            outcome = original_solve(self)
+        except Exception:
+            if self.Status != _GUROBI_WORK_LIMIT:
+                raise
+            budget.reached = True
+            if self.SolCount > 0:
+                outcome = (self.getSolution(), self.ObjVal, TIME_LIMIT_W_SOL)
+            else:
+                outcome = ([math.nan] * self.NumVars, math.nan, TIME_LIMIT)
+        finally:
+            budget.used += float(self.Work)
+            budget.n_solves += 1
+        return outcome
+
+    backend.set_time_limit = set_time_limit
+    backend.solve = solve
+    try:
+        yield
+    finally:
+        backend.set_time_limit = original_set_time_limit
+        backend.solve = original_solve
 
 
 def _search_designs(
@@ -197,6 +323,8 @@ def _search_designs(
     actionable_only: bool,
     seed: int,
     max_seconds: float | None,
+    work_limit: float | None = None,
+    threads: int | None = None,
 ) -> _SearchOutcome:
     try:
         import straindesign as sd
@@ -243,11 +371,20 @@ def _search_designs(
         # it just found, the outer loop solves the identical MILP again, and ``max_solutions``
         # is never reached because nothing is ever added.  The limit is the only exit.
         search_kwargs["time_limit"] = float(max_seconds)
+    # The work budget can only be enforced on Gurobi; elsewhere ``max_seconds`` is the bound.
+    budget = (
+        _WorkBudget(float(work_limit), threads)
+        if work_limit is not None and _is_gurobi(model)
+        else None
+    )
+    if budget is not None:
+        search_kwargs["solver"] = "gurobi"
     started = time.monotonic()
     # straindesign is chatty; silence its solver logs.
     with (
         contextlib.redirect_stdout(io.StringIO()),
         contextlib.redirect_stderr(io.StringIO()),
+        _gurobi_work_budget(budget) if budget is not None else contextlib.nullcontext(),
     ):
         solutions = sd.compute_strain_designs(
             model,
@@ -266,10 +403,17 @@ def _search_designs(
     # fewer than a finished search would have found.  The elapsed time is the only witness.
     # It includes preprocessing, which straindesign's own clock does not, so a search that
     # finished just inside its limit can be counted as cut; that error is the safe one.
-    time_limit_reached = search_status in _TIME_LIMIT_STATUSES or (
-        max_seconds is not None
-        and search_status == "optimal"
-        and elapsed_s >= max_seconds
+    work_limit_reached = budget is not None and budget.reached
+    if work_limit_reached:
+        # straindesign reports the work stop with its time-limit statuses; name it.
+        search_status = search_status.replace("time_limit", "work_limit")
+    time_limit_reached = not work_limit_reached and (
+        search_status in _TIME_LIMIT_STATUSES
+        or (
+            max_seconds is not None
+            and search_status == "optimal"
+            and elapsed_s >= max_seconds
+        )
     )
     n_decompressed_designs = len(reaction_sd)
     designs: list[tuple[str, ...]] = []
@@ -284,7 +428,15 @@ def _search_designs(
         search_status,
         elapsed_s,
         time_limit_reached,
+        work_limit_applied=budget is not None,
+        work_limit_reached=work_limit_reached,
+        work_used=budget.used if budget is not None else None,
+        n_milp_solves=budget.n_solves if budget is not None else None,
     )
+
+
+def _is_gurobi(model: Model) -> bool:
+    return model.solver.interface.__name__.endswith("gurobi_interface")
 
 
 def _strain_design(
@@ -300,6 +452,8 @@ def _strain_design(
     actionable_only: bool,
     seed: int,
     max_seconds: float | None,
+    work_limit: float | None = None,
+    threads: int | None = None,
 ) -> StrainDesignResult:
     if max_knockouts < 1:
         raise ValueError("max_knockouts must be at least 1")
@@ -308,6 +462,13 @@ def _strain_design(
     if min_growth < 0:
         raise ValueError("min_growth must be non-negative")
     validate_max_seconds(max_seconds)
+    validate_work_limit(work_limit)
+    validate_threads(threads)
+    if work_limit is None and max_seconds is None:
+        raise ValueError(
+            "work_limit and max_seconds cannot both be None: straindesign 1.18 can re-solve "
+            "one MILP forever, so an unbounded search may never return"
+        )
     if (
         isinstance(seed, bool)
         or not isinstance(seed, Integral)
@@ -319,6 +480,9 @@ def _strain_design(
         )
     seed = int(seed)
     solvers.require("MILP", model.solver.interface, feature=method)
+    if work_limit is not None and not _is_gurobi(model) and max_seconds is None:
+        # Only Gurobi has a work limit; without a clock the search could never return.
+        max_seconds = STRAIN_DESIGN_MAX_SECONDS
     biomass = biomass or _objective_reaction(model)
     provenance = run_provenance(
         model,
@@ -333,6 +497,8 @@ def _strain_design(
         actionable_only=actionable_only,
         strain_design_seed=seed,
         max_seconds=max_seconds,
+        work_limit=work_limit,
+        threads=threads,
     )
     with model:
         _apply_condition(model, condition=condition)
@@ -348,6 +514,8 @@ def _strain_design(
             actionable_only=actionable_only,
             seed=seed,
             max_seconds=max_seconds,
+            work_limit=work_limit,
+            threads=threads,
         )
         evaluated = [
             d
@@ -356,6 +524,23 @@ def _strain_design(
             )
             if d is not None
         ]
+    if work_limit is not None and not _is_gurobi(model):
+        warnings.warn(
+            f"{method}: the {model.solver.interface.__name__} backend has no deterministic "
+            f"work limit; the search is bounded by a {max_seconds:g} s clock only, so a "
+            "rerun on a differently loaded machine can return a different design list.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if search.work_limit_reached:
+        warnings.warn(
+            f"{method}: straindesign used its whole {work_limit:g}-unit Gurobi work budget "
+            f"(backend status '{search.status}') after finding {len(search.ko_sets)} "
+            "design(s); this is not a complete search. Raise work_limit for a complete "
+            "one. The stop is deterministic, so a rerun returns the same designs.",
+            UserWarning,
+            stacklevel=3,
+        )
     if search.time_limit_reached:
         limit = f"the {max_seconds:g} s time limit" if max_seconds else "a time limit"
         warnings.warn(
@@ -390,8 +575,18 @@ def _strain_design(
         "straindesign_search_status": search.status,
         "straindesign_search_elapsed_s": round(search.elapsed_s, 3),
         "straindesign_time_limit_reached": search.time_limit_reached,
+        "straindesign_work_limit": work_limit if search.work_limit_applied else None,
+        "straindesign_work_limit_applied": search.work_limit_applied,
+        "straindesign_work_limit_reached": search.work_limit_reached,
+        "straindesign_work_used": (
+            round(search.work_used, 3) if search.work_used is not None else None
+        ),
+        "straindesign_n_milp_solves": search.n_milp_solves,
+        "straindesign_threads": threads if search.work_limit_applied else None,
         "straindesign_search_complete": (
-            search.status == "optimal" and not search.time_limit_reached
+            search.status == "optimal"
+            and not search.time_limit_reached
+            and not search.work_limit_reached
         ),
         "straindesign_compress": True,
         "max_compressed_milp_solutions_requested": max_solutions,
@@ -457,7 +652,9 @@ def optknock(
     condition: Condition | None = None,
     actionable_only: bool = True,
     seed: int = 0,
-    max_seconds: float | None = STRAIN_DESIGN_MAX_SECONDS,
+    max_seconds: float | None = None,
+    work_limit: float | None = STRAIN_DESIGN_WORK_LIMIT,
+    threads: int | None = STRAIN_DESIGN_THREADS,
 ) -> StrainDesignResult:
     """OptKnock: knockout sets that maximize the product at maximum growth (optimistic).
 
@@ -481,13 +678,23 @@ def optknock(
     the solver's search perturbation for reproducible reruns on the same solver/platform;
     omitting it no longer lets straindesign invent a different seed on every call.
 
-    ``max_seconds`` is the wall-clock budget for the search (default one hour; ``None`` is
-    no limit).  straindesign takes none by itself, and a search whose MILP stalls then never
-    returns - a 1,440-reaction model sat in one for 24 hours.  When the budget ends the
-    search, the designs found so far are returned with a ``UserWarning``,
-    ``straindesign_time_limit_reached=True`` and ``straindesign_search_complete=False`` in
+    ``work_limit`` bounds the whole search by deterministic Gurobi work units, summed over
+    every MILP straindesign solves (default ``STRAIN_DESIGN_WORK_LIMIT``), and ``threads``
+    fixes Gurobi's thread count for those MILPs (default ``STRAIN_DESIGN_THREADS``), on
+    which the work count depends.  straindesign takes no limit by itself, and a search whose
+    MILP stalls then never returns - a 1,440-reaction model sat in one for 24 hours.  A work
+    limit, unlike a clock, stops at the same point however loaded the machine is, so a
+    search that hits it still reproduces exactly.  When the budget ends the search, the
+    designs found so far are returned with a ``UserWarning``,
+    ``straindesign_work_limit_reached=True`` and ``straindesign_search_complete=False`` in
     the provenance, and the production workflow reports the artifact as partial.  A search
     cut at the limit is not a ranking: raise the budget or accept that the list is open.
+
+    ``max_seconds`` is an optional wall-clock safety stop (default ``None``).  A search it
+    ends is flagged ``straindesign_time_limit_reached`` and is not reproducible.  Backends
+    without a work limit (CPLEX, GLPK, SCIP) are bounded by ``max_seconds`` alone, which
+    falls back to ``STRAIN_DESIGN_MAX_SECONDS`` when it is ``None``.  ``work_limit`` and
+    ``max_seconds`` cannot both be ``None``.
     """
 
     return _strain_design(
@@ -502,6 +709,8 @@ def optknock(
         actionable_only=actionable_only,
         seed=seed,
         max_seconds=max_seconds,
+        work_limit=work_limit,
+        threads=threads,
     )
 
 
@@ -516,12 +725,14 @@ def robustknock(
     condition: Condition | None = None,
     actionable_only: bool = True,
     seed: int = 0,
-    max_seconds: float | None = STRAIN_DESIGN_MAX_SECONDS,
+    max_seconds: float | None = None,
+    work_limit: float | None = STRAIN_DESIGN_WORK_LIMIT,
+    threads: int | None = STRAIN_DESIGN_THREADS,
 ) -> StrainDesignResult:
     """RobustKnock: maximize guaranteed product over all growth-maximal flux states.
 
-    ``condition``, ``max_solutions``, ``actionable_only``, ``seed`` and ``max_seconds``
-    behave exactly as in :func:`optknock`; in particular ``max_solutions`` caps MILP
+    ``condition``, ``max_solutions``, ``actionable_only``, ``seed``, ``work_limit``,
+    ``threads`` and ``max_seconds`` behave exactly as in :func:`optknock`; in particular ``max_solutions`` caps MILP
     solutions, not designs.
     """
 
@@ -537,4 +748,6 @@ def robustknock(
         actionable_only=actionable_only,
         seed=seed,
         max_seconds=max_seconds,
+        work_limit=work_limit,
+        threads=threads,
     )

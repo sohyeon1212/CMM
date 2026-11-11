@@ -38,6 +38,7 @@ from cmm.features import (
     StrainDesignResult,
 )
 from cmm.features.production import EnvelopePoint
+from cmm.features.strain_design import STRAIN_DESIGN_THREADS, STRAIN_DESIGN_WORK_LIMIT
 from cmm.reporting import validate_run
 from cmm.workflows import production
 from cmm.workflows.production import (
@@ -202,12 +203,33 @@ def test_config_bounds_the_strain_design_search_and_round_trips_the_bound(
     """OptKnock/RobustKnock can stall forever inside straindesign; the default must end them."""
 
     config = ProductionWorkflowConfig(model_path="model.xml", product="PRODUCT")
-    assert config.strain_design_max_seconds == 3600.0
+    assert config.strain_design_max_seconds is None
+    assert config.strain_design_work_limit == STRAIN_DESIGN_WORK_LIMIT
+    assert config.strain_design_threads == STRAIN_DESIGN_THREADS
 
-    unbounded = ProductionWorkflowConfig(
-        model_path="model.xml", product="PRODUCT", strain_design_max_seconds=None
+    clock_only = ProductionWorkflowConfig(
+        model_path="model.xml",
+        product="PRODUCT",
+        strain_design_max_seconds=600.0,
+        strain_design_work_limit=None,
     )
-    assert unbounded.strain_design_max_seconds is None
+    assert clock_only.strain_design_work_limit is None
+    with pytest.raises(ValueError, match="cannot both be null"):
+        ProductionWorkflowConfig(
+            model_path="model.xml", product="PRODUCT", strain_design_work_limit=None
+        )
+    for name, bad in (
+        ("strain_design_work_limit", 0),
+        ("strain_design_work_limit", float("nan")),
+        ("strain_design_threads", 0),
+        ("strain_design_threads", 1.5),
+    ):
+        with pytest.raises(ValueError, match=name):
+            ProductionWorkflowConfig(
+                model_path="model.xml",
+                product="PRODUCT",
+                **{name: bad},  # type: ignore[arg-type]
+            )
 
     for bad in (0, -5.0, float("nan"), float("inf"), True, "600"):
         with pytest.raises(ValueError, match="strain_design_max_seconds"):
@@ -1756,12 +1778,14 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
 
     monkeypatch.setattr(production, "batch_comparison", fake_batch)
     strain_design_calls: list[tuple[str, int]] = []
-    strain_design_limits: list[float | None] = []
+    strain_design_limits: list[tuple[float | None, float | None, int | None]] = []
 
     def fake_optknock(*args, **kwargs):
         del args
         strain_design_calls.append(("optknock", int(kwargs["seed"])))
-        strain_design_limits.append(kwargs["max_seconds"])
+        strain_design_limits.append(
+            (kwargs["max_seconds"], kwargs["work_limit"], kwargs["threads"])
+        )
         return StrainDesignResult(
             "optknock",
             "PRODUCT",
@@ -1772,7 +1796,9 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
     def fake_robustknock(*args, **kwargs):
         del args
         strain_design_calls.append(("robustknock", int(kwargs["seed"])))
-        strain_design_limits.append(kwargs["max_seconds"])
+        strain_design_limits.append(
+            (kwargs["max_seconds"], kwargs["work_limit"], kwargs["threads"])
+        )
         return StrainDesignResult(
             "robustknock",
             "PRODUCT",
@@ -1914,6 +1940,8 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
         output_dir=output,
         strain_design_seed=53,
         strain_design_max_seconds=90.0,
+        strain_design_work_limit=1234.0,
+        strain_design_threads=3,
         top_single_knockouts_per_method=1,
         top_amplification_targets_per_method=1,
         validation=ValidationConfig(
@@ -1927,7 +1955,7 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
     validated = validate_run(output)
 
     assert strain_design_calls == [("optknock", 53), ("robustknock", 53)]
-    assert strain_design_limits == [90.0, 90.0]
+    assert strain_design_limits == [(90.0, 1234.0, 3), (90.0, 1234.0, 3)]
     assert result.summary()["status"] == "complete"
     assert validated.artifact("gene_knockout_mapping", required=False) is not None
     recommendations = pd.read_csv(output / "07_validation/recommendations.csv")
@@ -1943,6 +1971,9 @@ def test_full_mocked_workflow_is_publication_valid_and_exports_candidate_metadat
     assert exported_provenance["parameters"]["strain_design_seed"] == 53
     assert exported_config["strain_design_max_seconds"] == 90.0
     assert exported_provenance["parameters"]["strain_design_max_seconds"] == 90.0
+    assert exported_config["strain_design_work_limit"] == 1234.0
+    assert exported_provenance["parameters"]["strain_design_work_limit"] == 1234.0
+    assert exported_provenance["parameters"]["strain_design_threads"] == 3
     assert "amplification_target_ranking" in manifest["artifacts"]
     assert "variability_supported_amplification_targets" in manifest["artifacts"]
     for filename in ("fseof.csv", "fvseof.csv"):
@@ -2160,4 +2191,67 @@ def test_production_flags_sinks_a_medium_cannot_reach(
     else:
         assert record.status == "pass"
         assert record.value == {"n": 0, "reactions": []}
+        assert flagged == []
+
+
+@pytest.mark.parametrize("restated", [True, False])
+def test_production_flags_a_condition_that_restates_the_medium(
+    toy_model, tmp_path, monkeypatch, restated: bool
+) -> None:
+    """A condition re-bounding a medium exchange changes the LP, so preflight says so."""
+
+    from cmm.core.condition import ReactionBound
+
+    substrate = toy_model.reactions.SOURCE_A
+    source_metabolite = next(iter(substrate.metabolites))
+    substrate.add_metabolites({source_metabolite: -2.0})
+    substrate.bounds = (-10.0, 1000.0)
+    source_metabolite.formula = "C"
+    source = tmp_path / "source.xml"
+    source.write_bytes(b"<sbml/>\n")
+    monkeypatch.setattr(production, "read_sbml_model", lambda path: toy_model.copy())
+    monkeypatch.setattr(
+        production,
+        "write_sbml_model",
+        lambda model, path: Path(path).write_text("<sbml/>\n", encoding="utf-8"),
+    )
+    condition = (
+        Condition(
+            name="restated",
+            bounds=(ReactionBound("SOURCE_A", lower_bound=-10.0, upper_bound=0.0),),
+        )
+        if restated
+        else None
+    )
+    config = ProductionWorkflowConfig(
+        model_path=source,
+        product="PRODUCT",
+        substrate="SOURCE_A",
+        output_dir=tmp_path / "run",
+        medium=Medium(name="toy", uptake={"SOURCE_A": 10.0}),
+        condition=condition,
+        run_single_knockout=False,
+        run_strain_design=False,
+        run_amplification=False,
+        validation=ValidationConfig(enabled=False),
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run_production_target_discovery(config)
+
+    record = next(
+        item for item in result.preflight if item.check == "condition_overlaps_medium"
+    )
+    flagged = [
+        text
+        for text in production._summary_warnings(result)
+        if "Condition overlaps the medium" in text
+    ]
+    if restated:
+        assert record.status == "warning"
+        assert record.value == {"n": 1, "reactions": ["SOURCE_A"]}
+        assert len(flagged) == 1
+    else:
+        assert record.status == "pass"
         assert flagged == []

@@ -8,6 +8,15 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **SC-01 flags a condition that restates the medium.** A new preflight check,
+  `condition_overlaps_medium`, lists exchanges that both the `medium` and the `condition` bound,
+  and the run summary repeats it. Restating a medium exchange in the condition looks harmless
+  but changes the LP: in a five-run reproducibility batch on iML1515, one agent-written config
+  closed the upper bounds of glucose and oxygen uptake that `glucose_anaerobic` already set, the
+  pFBA reference moved to another optimum, and every downstream table differed from the other
+  four runs. The production skill now states that `condition` holds only bounds the medium does
+  not set.
+
 - **SC-01 flags sinks a medium cannot reach.** A new preflight check,
   `uptake_outside_exchanges`, lists boundary reactions outside `model.exchanges` that still
   permit uptake after the medium and condition are applied, and the run summary repeats it as a
@@ -165,6 +174,18 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Fixed
 
+- **Batch MOMA/ROOM screens run with presolve on.** optlang turns solver presolve off by
+  default, and on iML1515 that left 8 of 1,065 MOMA-L2 gene-knockout QPs at a non-optimal
+  point: a knockout with no effect (optimum ~0, wild-type growth) reported as lethal with
+  squared distance 2.53. `batch_comparison` now sets presolve to `"auto"` for every solve of the
+  screen (`presolve=`, recorded in the metadata) and restores the model's setting afterwards.
+  Work-limited ROOM MILPs also improve: 4–8% MIP gaps in the same work where presolve off left
+  15–28%. Production MOMA/ROOM tables change for these rows.
+- **A work-limited ROOM row keeps its reverse fluxes.** The fluxes of a ROOM MILP stopped by
+  `room_work_limit` were read from the forward variables only, so every reversible reaction
+  running backwards read as zero, including the product flux. They are now read as forward
+  minus reverse, as COBRApy builds `solution.fluxes`.
+
 - **A medium no longer reads as the whole supply when sinks stay open.** `model.medium` governs
   `model.exchanges` only, yet the media module said applying a medium "closes every other
   uptake". On Recon3D, whose 95 sinks ship open at -1000, a model with every exchange uptake
@@ -238,6 +259,18 @@ obsolete internal planning documents are removed from the public source tree.
   node spacing, so a two-node branch no longer stretches across the whole panel either.
 
 ### Changed
+
+- **OptKnock/RobustKnock are bounded by a deterministic Gurobi work budget.** `optknock` and
+  `robustknock` take `work_limit` (default `50000.0` work units, summed over every MILP of one
+  search) — measured on iML1515 succinate (3 knockouts, 8 threads), a complete OptKnock
+  search used 24,995 units and RobustKnock's first solution 45,864 — and `threads` (default `8`), and the production workflow exposes them as
+  `strain_design_work_limit` and `strain_design_threads`. `straindesign` has no work limit and
+  crashes on Gurobi's work-limit status, so CMM wraps its Gurobi backend for the duration of a
+  search. The wall-clock `max_seconds` / `strain_design_max_seconds` now defaults to `None` and
+  is an optional safety stop: a search the clock ended returned different designs on a busier
+  machine. Provenance records `straindesign_work_limit_reached`, `straindesign_work_used`,
+  `straindesign_n_milp_solves` and `straindesign_threads`. Non-Gurobi backends keep the
+  one-hour clock.
 
 - **One transcript-grouping rule for every screen.** `cmm.features.knockout_unit_id` is the
   single place a transcript id is reduced to its gene (`'6487.1'` -> `'6487'`). SC-01's

@@ -599,3 +599,63 @@ def test_an_empty_batch_still_exports_its_columns_and_provenance(branched_model)
     assert screen.metadata["n_rows"] == 0
     # A plain sequence cannot know what an enumeration dropped, and says so.
     assert screen.metadata["n_inert_dropped"] is None
+
+
+def test_gurobi_net_fluxes_keep_reverse_flux(ecoli_core):
+    """A work-limited ROOM row is read straight from Gurobi; reverse flux must keep its sign."""
+
+    pytest.importorskip("gurobipy")
+    from cmm.features.comparison import _gurobi_net_fluxes
+
+    try:
+        ecoli_core.solver = "gurobi"
+    except Exception:  # noqa: BLE001 - no Gurobi licence on this machine
+        pytest.skip("Gurobi is not usable here")
+    solution = ecoli_core.optimize()
+    fluxes = _gurobi_net_fluxes(ecoli_core)
+
+    assert set(fluxes) == {reaction.id for reaction in ecoli_core.reactions}
+    # The textbook optimum runs several reversible reactions backwards (e.g. glycolysis).
+    backwards = [rid for rid, value in solution.fluxes.items() if value < -1e-6]
+    assert backwards
+    for rid, value in solution.fluxes.items():
+        assert fluxes[rid] == pytest.approx(value, abs=1e-9)
+
+
+def test_batch_screen_turns_presolve_on_and_restores_the_model(branched_model):
+    """optlang turns presolve off; the batch hands it back to the backend for its solves."""
+
+    from cmm.features.comparison import BATCH_PRESOLVE, batch_comparison
+
+    reference = reference_state_pfba(branched_model, name="wt")
+    configuration = branched_model.solver.configuration
+    configuration.presolve = False
+    seen: list[object] = []
+    original = branched_model.slim_optimize
+
+    def spy(*args, **kwargs):
+        seen.append(configuration.presolve)
+        return original(*args, **kwargs)
+
+    branched_model.slim_optimize = spy  # type: ignore[method-assign]
+    screen = batch_comparison(
+        branched_model,
+        reference,
+        reaction_perturbations(branched_model, ["R2"]),
+        method="moma_l1",
+    )
+    assert BATCH_PRESOLVE == "auto"
+    assert screen.metadata["presolve"] == "auto"
+    assert seen and set(seen) == {"auto"}
+    assert configuration.presolve is False
+
+    seen.clear()
+    kept = batch_comparison(
+        branched_model,
+        reference,
+        reaction_perturbations(branched_model, ["R2"]),
+        method="moma_l1",
+        presolve=None,
+    )
+    assert kept.metadata["presolve"] is None
+    assert set(seen) == {False}

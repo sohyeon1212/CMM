@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import warnings
 
 import pytest
 from cobra import Metabolite, Model, Reaction
@@ -14,6 +15,8 @@ from cmm.core.condition import Condition, ReactionBound  # noqa: E402
 from cmm.core.solvers import SolverCapabilityError  # noqa: E402
 from cmm.features.strain_design import (  # noqa: E402
     STRAIN_DESIGN_MAX_SECONDS,
+    STRAIN_DESIGN_THREADS,
+    STRAIN_DESIGN_WORK_LIMIT,
     optknock,
     robustknock,
 )
@@ -297,10 +300,18 @@ class _Solutions:
         self.reaction_sd = reaction_sd or []
 
 
+def _uses_gurobi(model) -> bool:
+    return model.solver.interface.__name__.endswith("gurobi_interface")
+
+
 def test_strain_design_forwards_a_time_limit_to_straindesign(
     anaerobic_ecoli, monkeypatch
 ):
-    """straindesign has no time limit unless it is given one, and then it can never return."""
+    """straindesign has no limit unless it is given one, and then it can never return.
+
+    On Gurobi the default bound is the deterministic work budget and no clock is passed; a
+    backend without a work limit falls back to the one-hour clock.
+    """
 
     import straindesign as sd
 
@@ -314,18 +325,54 @@ def test_strain_design_forwards_a_time_limit_to_straindesign(
 
     monkeypatch.setattr(sd, "compute_strain_designs", record)
 
-    default = optknock(anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1)
-    explicit = robustknock(
-        anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1, max_seconds=120
-    )
-    unbounded = optknock(
-        anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1, max_seconds=None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # non-Gurobi: clock-only warning
+        default = optknock(anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1)
+        explicit = robustknock(
+            anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1, max_seconds=120
+        )
+    clock_only = optknock(
+        anaerobic_ecoli,
+        SUCC,
+        max_knockouts=1,
+        max_solutions=1,
+        max_seconds=120,
+        work_limit=None,
     )
 
-    assert seen == [3600.0, 120.0, "absent"]
-    assert default.metadata["parameters"]["max_seconds"] == 3600.0
+    gurobi = _uses_gurobi(anaerobic_ecoli)
+    assert seen == ["absent" if gurobi else 3600.0, 120.0, 120.0]
+    parameters = default.metadata["parameters"]
+    assert parameters["max_seconds"] == (None if gurobi else 3600.0)
+    assert parameters["work_limit"] == STRAIN_DESIGN_WORK_LIMIT
+    assert parameters["threads"] == STRAIN_DESIGN_THREADS
+    assert parameters["straindesign_work_limit_applied"] is gurobi
     assert explicit.metadata["parameters"]["max_seconds"] == 120
-    assert unbounded.metadata["parameters"]["max_seconds"] is None
+    assert clock_only.metadata["parameters"]["straindesign_work_limit_applied"] is False
+
+
+def test_strain_design_refuses_an_unbounded_search(anaerobic_ecoli):
+    with pytest.raises(ValueError, match="cannot both be None"):
+        optknock(anaerobic_ecoli, SUCC, max_seconds=None, work_limit=None)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("work_limit", 0),
+        ("work_limit", float("inf")),
+        ("work_limit", True),
+        ("threads", 0),
+        ("threads", 2.5),
+        ("threads", True),
+    ],
+    ids=repr,
+)
+def test_strain_design_rejects_a_meaningless_work_limit_or_thread_count(
+    anaerobic_ecoli, name, value
+):
+    with pytest.raises(ValueError, match=name):
+        optknock(anaerobic_ecoli, SUCC, **{name: value})
 
 
 @pytest.mark.parametrize(
@@ -395,7 +442,12 @@ def test_a_search_that_finishes_inside_its_limit_stays_complete(
         sd, "compute_strain_designs", lambda *a, **k: _Solutions("optimal")
     )
     unbounded = optknock(
-        anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1, max_seconds=None
+        anaerobic_ecoli,
+        SUCC,
+        max_knockouts=1,
+        max_solutions=1,
+        max_seconds=None,
+        work_limit=1e9,
     )
     bounded = optknock(
         anaerobic_ecoli, SUCC, max_knockouts=1, max_solutions=1, max_seconds=600
@@ -449,6 +501,7 @@ def test_a_stalled_straindesign_search_returns_at_the_time_limit(
             max_solutions=2,
             seed=17,
             max_seconds=2.0,
+            work_limit=None,
         )
 
     assert time.monotonic() - started < 60
@@ -457,3 +510,81 @@ def test_a_stalled_straindesign_search_returns_at_the_time_limit(
     assert parameters["straindesign_search_complete"] is False
     assert parameters["max_seconds"] == 2.0
     assert not result.designs  # nothing was recorded: the search never made progress
+
+
+@pytest.fixture
+def gurobi_strain_model(restricted_license_strain_model):
+    pytest.importorskip("gurobipy")
+    try:
+        restricted_license_strain_model.solver = "gurobi"
+    except Exception as exc:  # noqa: BLE001 - no licence
+        pytest.skip(f"gurobi unavailable: {exc}")
+    return restricted_license_strain_model
+
+
+def test_a_stalled_straindesign_search_ends_at_the_work_limit(
+    gurobi_strain_model, monkeypatch
+):
+    """The same re-solving stall, bounded by Gurobi work instead of a clock.
+
+    straindesign 1.18 raises on Gurobi's work-limit status; CMM maps it to the end of the
+    search, and the stop no longer depends on how busy the machine is.
+    """
+
+    from straindesign.names import INFEASIBLE
+    from straindesign.strainDesignMILP import SDMILP
+
+    real_solve = SDMILP.solveZ
+    solves = {"n": 0}
+
+    def minimisation_never_optimal(self):
+        solves["n"] += 1
+        assert solves["n"] < 200_000, "straindesign kept re-solving past the work limit"
+        z, x, opt, status = real_solve(self)
+        if solves["n"] % 2 == 0:
+            status = INFEASIBLE
+        return z, x, opt, status
+
+    monkeypatch.setattr(SDMILP, "solveZ", minimisation_never_optimal)
+
+    def run():
+        with pytest.warns(UserWarning, match="work budget"):
+            return optknock(
+                gurobi_strain_model,
+                "PRODUCT",
+                max_knockouts=1,
+                max_solutions=2,
+                seed=17,
+                work_limit=0.5,
+                threads=1,
+            )
+
+    first = run()
+    solves_first = solves["n"]
+    solves["n"] = 0
+    second = run()
+
+    parameters = first.metadata["parameters"]
+    assert parameters["straindesign_work_limit_reached"] is True
+    assert parameters["straindesign_time_limit_reached"] is False
+    assert parameters["straindesign_search_complete"] is False
+    assert parameters["straindesign_search_status"].startswith("work_limit")
+    assert parameters["straindesign_work_used"] >= 0.5
+    assert parameters["straindesign_threads"] == 1
+    assert solves["n"] == solves_first  # deterministic: the same number of solves
+    assert first.to_frame().equals(second.to_frame())
+
+
+def test_the_work_budget_restores_straindesign(gurobi_strain_model):
+    from straindesign import gurobi_interface as gi
+
+    before = (gi.Gurobi_MILP_LP.solve, gi.Gurobi_MILP_LP.set_time_limit)
+    result = optknock(
+        gurobi_strain_model, "PRODUCT", max_knockouts=1, max_solutions=2, seed=17
+    )
+    assert (gi.Gurobi_MILP_LP.solve, gi.Gurobi_MILP_LP.set_time_limit) == before
+    parameters = result.metadata["parameters"]
+    assert parameters["straindesign_search_complete"] is True
+    assert parameters["straindesign_work_limit_reached"] is False
+    assert 0 <= parameters["straindesign_work_used"] < STRAIN_DESIGN_WORK_LIMIT
+    assert parameters["straindesign_n_milp_solves"] >= 1

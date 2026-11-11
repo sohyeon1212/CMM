@@ -462,6 +462,27 @@ def _room(
 _GRB_WORK_LIMIT = 16
 
 
+def _gurobi_net_fluxes(model: Model) -> dict[str, float]:
+    """Net reaction fluxes read straight from the Gurobi problem's current solution.
+
+    optlang has no status for a work-limit stop, so ``reaction.flux`` raises there. The fluxes
+    are read the way COBRApy builds ``solution.fluxes`` - forward minus reverse primal - so a
+    reversible reaction running backwards keeps its sign instead of reading as zero.
+    """
+
+    grb = model.solver.problem
+    variables = grb.getVars()
+    primal = dict(
+        zip(grb.getAttr("VarName", variables), grb.getAttr("X", variables), strict=True)
+    )
+    return {
+        rxn.id: float(
+            primal[rxn.forward_variable.name] - primal[rxn.reverse_variable.name]
+        )
+        for rxn in model.reactions
+    }
+
+
 def _room_with_work_limit(
     model: Model,
     reference_solution: Solution,
@@ -494,16 +515,7 @@ def _room_with_work_limit(
         objective_value = float(grb.ObjVal)
         mip_gap = float(grb.MIPGap)
         distance, kind, changed = _quantities("room", objective_value)
-        fluxes = {}
-        for rxn in model.reactions:
-            try:
-                fluxes[rxn.id] = float(rxn.flux)
-            except Exception:
-                fluxes[rxn.id] = (
-                    float(model.solver.problem.getVarByName(rxn.id).X)
-                    if model.solver.problem.getVarByName(rxn.id) is not None
-                    else 0.0
-                )
+        fluxes = _gurobi_net_fluxes(model)
         return ComparisonResult(
             method="room",
             status="work_limit",
@@ -792,11 +804,37 @@ class BatchComparisonResult(list[BatchComparisonRow]):
 
 _worker_model: Model | None = None
 
+#: Presolve setting for the batch MOMA/ROOM solves.  optlang turns presolve off by default
+#: (Gurobi's own default is on).  On iML1515 that left the MOMA-L2 QP of 8 of 1,065 gene
+#: knockouts at a non-optimal point (squared distance 2.53 and zero growth where the optimum
+#: is ~0 at wild-type growth: a knockout with no effect reported as lethal), and left ROOM
+#: MILPs stopped by the work limit with 15-28 % MIP gaps where presolve reaches 4-8 % in the
+#: same work.  ``"auto"`` hands the choice back to the backend, as the MTA solves do.
+BATCH_PRESOLVE: bool | str = "auto"
+
+
+def _configure_batch_solver(
+    model: Model, threads_per_worker: int | None, presolve: bool | str | None
+) -> None:
+    """Apply the batch's thread cap and presolve setting to ``model``'s solver."""
+
+    if threads_per_worker is not None:
+        try:
+            model.solver.problem.Params.Threads = threads_per_worker
+        except Exception:
+            pass
+    if presolve is not None:
+        try:
+            model.solver.configuration.presolve = presolve
+        except (AttributeError, ValueError, KeyError):
+            pass  # a backend without the setting keeps its default
+
 
 def _init_worker(
     sbml_path: str,
     solver_name: str,
     threads_per_worker: int | None,
+    presolve: bool | str | None = None,
 ) -> None:
     """Pool initializer: load the model once per worker process."""
     global _worker_model  # noqa: PLW0603
@@ -804,11 +842,7 @@ def _init_worker(
 
     _worker_model = cobra.io.read_sbml_model(sbml_path)
     _worker_model.solver = solver_name
-    if threads_per_worker is not None:
-        try:
-            _worker_model.solver.problem.Params.Threads = threads_per_worker
-        except Exception:
-            pass
+    _configure_batch_solver(_worker_model, threads_per_worker, presolve)
 
 
 def _solve_one_perturbation(
@@ -884,6 +918,7 @@ def batch_comparison(
     threads_per_worker: int | None = None,
     room_work_limit: float | None = None,
     room_linear: bool = False,
+    presolve: bool | str | None = BATCH_PRESOLVE,
 ) -> BatchComparisonResult:
     """Run MOMA/ROOM for each perturbation against one reference, returning a batch table.
 
@@ -908,6 +943,10 @@ def batch_comparison(
     The LP objective is a continuous lower bound on the switch count.  This is much faster
     on genome-scale models and suitable as a first-pass screen; ``room_work_limit`` is
     ignored when ``room_linear`` is set.
+
+    ``presolve`` (default :data:`BATCH_PRESOLVE`, ``"auto"``) is applied to every solve of
+    the screen; ``None`` leaves the model's current setting.  optlang's own default, off,
+    returned non-optimal MOMA-L2 solutions on iML1515 (see :data:`BATCH_PRESOLVE`).
 
     Lethal knockouts stay in the table as ``status="infeasible"`` rows with NaN fluxes — the
     essentiality result is the point of the screen, not an error to filter out.
@@ -967,6 +1006,7 @@ def batch_comparison(
         "threads_per_worker": threads_per_worker,
         "room_work_limit": room_work_limit if is_room and not room_linear else None,
         "room_linear": room_linear if is_room else None,
+        "presolve": presolve,
     }
 
     effective_work_limit = room_work_limit if is_room and not room_linear else None
@@ -974,49 +1014,50 @@ def batch_comparison(
     if effective_processes <= 1:
         # ── Sequential path (original behaviour) ──
         rows: list[BatchComparisonRow] = []
-        if threads_per_worker is not None:
-            try:
-                model.solver.problem.Params.Threads = threads_per_worker
-            except Exception:
-                pass
-        for pert in perturbations:
-            result = _knockout_solve(
-                model,
-                reference,
-                pert.reaction_ids,
-                method=method,
-                room_use_case=room_use_case,
-                delta=resolved_delta,
-                epsilon=resolved_epsilon,
-                with_provenance=False,
-                work_limit=effective_work_limit,
-                room_linear=room_linear,
-            )
-            growth = (
-                float(result.fluxes.get(objective, float("nan")))
-                if (result.fluxes and objective is not None)
-                else float("nan")
-            )
-            product_flux = (
-                float(result.fluxes.get(product_reaction, float("nan")))
-                if (result.fluxes and product_reaction is not None)
-                else float("nan")
-            )
-            rows.append(
-                BatchComparisonRow(
-                    target_id=pert.target_id,
-                    kind=pert.kind,
-                    status=result.status,
-                    objective_value=result.objective_value,
-                    distance=result.distance,
-                    distance_kind=result.distance_kind,
-                    n_changed_reactions=result.n_changed_reactions,
-                    objective=growth,
-                    n_reactions=len(pert.reaction_ids),
-                    product_flux=product_flux,
-                    mip_gap=result.mip_gap,
+        previous_presolve = getattr(model.solver.configuration, "presolve", None)
+        _configure_batch_solver(model, threads_per_worker, presolve)
+        try:
+            for pert in perturbations:
+                result = _knockout_solve(
+                    model,
+                    reference,
+                    pert.reaction_ids,
+                    method=method,
+                    room_use_case=room_use_case,
+                    delta=resolved_delta,
+                    epsilon=resolved_epsilon,
+                    with_provenance=False,
+                    work_limit=effective_work_limit,
+                    room_linear=room_linear,
                 )
-            )
+                growth = (
+                    float(result.fluxes.get(objective, float("nan")))
+                    if (result.fluxes and objective is not None)
+                    else float("nan")
+                )
+                product_flux = (
+                    float(result.fluxes.get(product_reaction, float("nan")))
+                    if (result.fluxes and product_reaction is not None)
+                    else float("nan")
+                )
+                rows.append(
+                    BatchComparisonRow(
+                        target_id=pert.target_id,
+                        kind=pert.kind,
+                        status=result.status,
+                        objective_value=result.objective_value,
+                        distance=result.distance,
+                        distance_kind=result.distance_kind,
+                        n_changed_reactions=result.n_changed_reactions,
+                        objective=growth,
+                        n_reactions=len(pert.reaction_ids),
+                        product_flux=product_flux,
+                        mip_gap=result.mip_gap,
+                    )
+                )
+        finally:
+            if presolve is not None and previous_presolve is not None:
+                _configure_batch_solver(model, None, previous_presolve)
     else:
         # ── Parallel path ──
         import tempfile
@@ -1047,7 +1088,7 @@ def batch_comparison(
             with multiprocessing.Pool(
                 processes=effective_processes,
                 initializer=_init_worker,
-                initargs=(tmp.name, solver_name, threads_per_worker),
+                initargs=(tmp.name, solver_name, threads_per_worker, presolve),
             ) as pool:
                 rows = pool.map(worker_fn, perturbations)
         finally:

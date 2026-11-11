@@ -295,15 +295,22 @@ Explicit `delta`/`epsilon` override the preset. The choice is not cosmetic — 5
 total switches over the same 35 gene knockouts, a 24% shift in the ranking score.
 
 **ROOM work limit in batch screens.** `batch_comparison` accepts a `room_work_limit` parameter
-(Gurobi deterministic work units; default `1000.0` in the production workflow). When a ROOM
+(Gurobi deterministic work units; default `500.0` in the production workflow). When a ROOM
 perturbation exhausts this budget without proving optimality, it returns `status="work_limit"`
 with the best feasible solution and its `mip_gap`. Deterministic work units are
 hardware-independent — unlike wall-clock `TimeLimit`, the same `WorkLimit` produces the same
 termination point on any machine, which is essential for cross-run reproducibility. On iML1515
-(1065 non-inert gene perturbations), benchmarking shows ~81% solve optimally within work < 500
-and ~19% remain non-optimal at work = 2000 (MIP gaps 8–59%), so a limit of 1000 captures every
-solvable problem. The limit applies only to batch ROOM; single `room()` and
-`knockout_comparison()` calls are unaffected.
+(1065 non-inert gene perturbations), benchmarking with presolve off showed ~81% solve
+optimally within work < 500 and ~19% remain non-optimal at work = 2000 (MIP gaps 8–59%). The
+limit applies only to batch ROOM; single `room()` and `knockout_comparison()` calls are
+unaffected.
+
+**Presolve in batch screens.** optlang turns solver presolve off by default; `batch_comparison`
+sets it to `"auto"` (`presolve=`, recorded in the metadata) for every MOMA/ROOM solve of the
+screen. With presolve off, 8 of iML1515's 1,065 MOMA-L2 gene-knockout QPs stopped at a
+non-optimal point (squared distance 2.53 and zero growth where the optimum is ~0 at wild-type
+growth: a knockout with no effect reported as lethal), and work-limited ROOM MILPs kept 15–28%
+MIP gaps where presolve reaches 4–8% in the same work.
 
 **Every result in this family carries the full `run_provenance` block**, alongside the
 reference identity and (for ROOM) the tolerance pair. `moma`, `room` and `knockout_comparison`
@@ -546,8 +553,10 @@ contract is that it:
 - forwards the explicit workflow `strain_design_seed` to both design methods and records it in
   resolved config, run provenance, and method metadata; it never permits a hidden
   backend-generated random seed;
-- bounds each OptKnock/RobustKnock search with `strain_design_max_seconds` and treats a search
-  the clock ended - including one `straindesign` still labels `optimal` - as incomplete;
+- bounds each OptKnock/RobustKnock search with a cumulative Gurobi work budget
+  (`strain_design_work_limit`, fixed `strain_design_threads`) and treats a search the budget or
+  the optional `strain_design_max_seconds` clock ended - including one `straindesign` still
+  labels `optimal` - as incomplete;
 - exports independent top-10 FSEOF and top-10 FVSEOF rankings and tidy trajectory tables
   separately, without using their intersection as a selection gate;
 - compares standard and fastSNP loopless FVA capacity for publication amplification candidates,

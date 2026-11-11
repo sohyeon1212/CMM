@@ -207,12 +207,16 @@ through different search paths and change runtime or the returned solution pool.
 or publish unseeded searches as though they were exact reruns. Record the seed in each method's
 metadata and the run-level config/provenance.
 
-Each search also has a wall-clock budget, `strain_design_max_seconds` (default 3600 s;
-`null` = none). `straindesign` has no limit of its own and can re-solve one MILP forever,
-so an unbounded search is not merely slow. A search cut at the budget is recorded as
-incomplete (`straindesign_time_limit_reached`, `straindesign_search_complete=false`), the
-artifact is `partial`, and its designs are not ranked as a result. Raising the budget is a
-choice to record in the protocol; it does not make a stalled search finish.
+Each search has a deterministic budget. `strain_design_work_limit` (default `50000.0` Gurobi work units, summed over every MILP of one search) bounds each OptKnock and RobustKnock search, and `strain_design_threads` (default `8`) fixes Gurobi's thread count for those MILPs, on which the work count depends. `straindesign` has no limit of its own
+and can re-solve one MILP forever, so an unbounded search is not merely slow. A work limit,
+unlike a clock, stops at the same point on a busy or idle machine, so a search cut at the
+budget still reproduces exactly. `strain_design_max_seconds` (default `null`) adds an optional
+wall-clock safety stop; a search the clock ends is not reproducible. A search cut at either
+limit is recorded as incomplete (`straindesign_work_limit_reached` or
+`straindesign_time_limit_reached`, `straindesign_search_complete=false`), the artifact is
+`partial`, and its designs are not ranked as a result. The work used is recorded as
+`straindesign_work_used`. Raising the budget is a choice to record in the protocol; it does not
+make a stalled search finish.
 
 Rank by `guaranteed_product`, never by `max_product`. Maximum product is a cooperative upper
 bound; guaranteed product is the worst production among growth-optimal states. A design with

@@ -75,7 +75,13 @@ from cmm.features import (
     theoretical_yield,
 )
 from cmm.features._perturbation import apply_perturbation
-from cmm.features.strain_design import STRAIN_DESIGN_MAX_SECONDS, validate_max_seconds
+from cmm.features.strain_design import (
+    STRAIN_DESIGN_THREADS,
+    STRAIN_DESIGN_WORK_LIMIT,
+    validate_max_seconds,
+    validate_threads,
+    validate_work_limit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +221,9 @@ class ProductionWorkflowConfig:
     optknock_max_solutions: int = 5
     robustknock_max_solutions: int = 8
     strain_design_seed: int = 0
-    strain_design_max_seconds: float | None = STRAIN_DESIGN_MAX_SECONDS
+    strain_design_work_limit: float | None = STRAIN_DESIGN_WORK_LIMIT
+    strain_design_threads: int | None = STRAIN_DESIGN_THREADS
+    strain_design_max_seconds: float | None = None
     design_min_growth: float = 0.05
     actionable_designs_only: bool = True
     run_amplification: bool = True
@@ -309,6 +317,16 @@ class ProductionWorkflowConfig:
         validate_max_seconds(
             self.strain_design_max_seconds, "strain_design_max_seconds"
         )
+        validate_work_limit(self.strain_design_work_limit, "strain_design_work_limit")
+        validate_threads(self.strain_design_threads, "strain_design_threads")
+        if (
+            self.strain_design_work_limit is None
+            and self.strain_design_max_seconds is None
+        ):
+            raise ValueError(
+                "strain_design_work_limit and strain_design_max_seconds cannot both be "
+                "null: an unbounded straindesign search may never return"
+            )
         if self.design_min_growth < 0:
             raise ValueError("design_min_growth must be non-negative")
         if self.fseof_steps < 2 or self.fvseof_steps < 2:
@@ -1047,6 +1065,8 @@ def _run_production_target_discovery(
             actionable_only=config.actionable_designs_only,
             seed=config.strain_design_seed,
             max_seconds=config.strain_design_max_seconds,
+            work_limit=config.strain_design_work_limit,
+            threads=config.strain_design_threads,
         )
         _stage("strain-design: RobustKnock start")
         robustknock_result = robustknock(
@@ -1059,6 +1079,8 @@ def _run_production_target_discovery(
             actionable_only=config.actionable_designs_only,
             seed=config.strain_design_seed,
             max_seconds=config.strain_design_max_seconds,
+            work_limit=config.strain_design_work_limit,
+            threads=config.strain_design_threads,
         )
 
     fseof_result = None
@@ -1162,6 +1184,8 @@ def _run_production_target_discovery(
             requested_solver=config.solver,
             strain_design_seed=config.strain_design_seed,
             strain_design_max_seconds=config.strain_design_max_seconds,
+            strain_design_work_limit=config.strain_design_work_limit,
+            strain_design_threads=config.strain_design_threads,
             validation_candidate_policy=dict(VALIDATION_CANDIDATE_POLICY),
         ),
         "source_model_sha256": original_fingerprint,
@@ -1426,6 +1450,29 @@ def _preflight_records(
             "warning" if sinks_open else "pass",
             {"n": len(sinks_open), "reactions": list(sinks_open)},
             uncontrolled_uptake_message(sinks_open),
+        )
+    )
+    # The condition is for bounds the medium does not express. Restating a medium exchange
+    # there changes the LP even when it looks equivalent (closing an uptake exchange's upper
+    # bound), and the pFBA reference is one of many optima, so the rankings can move.
+    overlap = sorted(
+        {bound.reaction_id for bound in config.condition.bounds}
+        & set(medium_application.applied)
+        if config.condition is not None
+        else set()
+    )
+    records.append(
+        PreflightRecord(
+            "condition_overlaps_medium",
+            "warning" if overlap else "pass",
+            {"n": len(overlap), "reactions": overlap},
+            (
+                f"the condition re-bounds {len(overlap)} exchange(s) the medium already "
+                f"sets ({', '.join(overlap)}); the condition's bounds win, and an "
+                "equivalent-looking restatement still changes the reference optimum"
+                if overlap
+                else "the condition leaves the medium's exchanges to the medium"
+            ),
         )
     )
     return tuple(records)
@@ -4451,6 +4498,8 @@ def _summary_warnings(result: ProductionWorkflowResult) -> list[str]:
     for record in result.preflight:
         if record.check == "uptake_outside_exchanges" and record.status == "warning":
             warnings.append(f"Boundary uptake outside the medium: {record.message}.")
+        if record.check == "condition_overlaps_medium" and record.status == "warning":
+            warnings.append(f"Condition overlaps the medium: {record.message}.")
     if result.medium_application.dropped:
         warnings.append(
             "The requested medium omitted unavailable component(s): "
