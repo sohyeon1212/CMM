@@ -74,6 +74,14 @@ cmm report validate RUN_DIR --json
 
 The CLI config is UTF-8 JSON loaded by `ProductionWorkflowConfig.from_json`; relative model and output paths resolve from the config file's directory. Without `--analysis-only`, `production-targets` runs analysis, R rendering, and validation. The equivalent Python boundary is `cmm.workflows.production.ProductionWorkflowConfig`, `ProductionWorkflowResult`, and `run_production_target_discovery(config)`. Report rendering and validation are `cmm.reporting.render_production_report(run_dir, renderer="nature-r")` and `validate_production_run(run_dir)`.
 
+Write only the fields the run definition sets — paths, product, solver, medium/condition, and
+any setting the user names — and omit every other field so `ProductionWorkflowConfig` supplies
+its default. Never copy a value from one field to another because the names look alike:
+`room_work_limit` bounds each single-knockout ROOM MILP (default `500`), while
+`strain_design_work_limit` bounds a whole OptKnock/RobustKnock search (default `50000`) — a
+ROOM-sized budget ends a strain-design search before its first design. Do not set
+`strain_design_threads` to `null`; the config rejects it while a work limit is set.
+
 Use direct documented CMM analyses only when the user narrows the request to one such analysis.
 
 ## Enforce capability gates

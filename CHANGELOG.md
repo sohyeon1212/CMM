@@ -17,6 +17,13 @@ obsolete internal planning documents are removed from the public source tree.
   four runs. The production skill now states that `condition` holds only bounds the medium does
   not set.
 
+- **SC-01 refuses an unpinned strain-design thread count.** `ProductionWorkflowConfig` rejects
+  `strain_design_threads: null` while `strain_design_work_limit` is set, because Gurobi's work
+  count depends on its thread count. In a reproducibility run an agent wrote every config field
+  by hand, set the thread count to `null`, and copied the ROOM budget (`500`) into
+  `strain_design_work_limit` — a tenth of what OptKnock needs for its first design on iML1515.
+  The production skill now says to write only the fields a run sets and names the two budgets.
+
 - **SC-01 flags sinks a medium cannot reach.** A new preflight check,
   `uptake_outside_exchanges`, lists boundary reactions outside `model.exchanges` that still
   permit uptake after the medium and condition are applied, and the run summary repeats it as a

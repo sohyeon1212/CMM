@@ -218,6 +218,19 @@ def test_config_bounds_the_strain_design_search_and_round_trips_the_bound(
         ProductionWorkflowConfig(
             model_path="model.xml", product="PRODUCT", strain_design_work_limit=None
         )
+    # An unpinned thread count would make the work budget stop at a machine-dependent point.
+    with pytest.raises(ValueError, match="strain_design_threads cannot be null"):
+        ProductionWorkflowConfig(
+            model_path="model.xml", product="PRODUCT", strain_design_threads=None
+        )
+    clock_only_unpinned = ProductionWorkflowConfig(
+        model_path="model.xml",
+        product="PRODUCT",
+        strain_design_max_seconds=600.0,
+        strain_design_work_limit=None,
+        strain_design_threads=None,
+    )
+    assert clock_only_unpinned.strain_design_threads is None
     for name, bad in (
         ("strain_design_work_limit", 0),
         ("strain_design_work_limit", float("nan")),

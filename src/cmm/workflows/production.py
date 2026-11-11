@@ -320,6 +320,16 @@ class ProductionWorkflowConfig:
         validate_work_limit(self.strain_design_work_limit, "strain_design_work_limit")
         validate_threads(self.strain_design_threads, "strain_design_threads")
         if (
+            self.strain_design_work_limit is not None
+            and self.strain_design_threads is None
+        ):
+            raise ValueError(
+                "strain_design_threads cannot be null while strain_design_work_limit is "
+                "set: Gurobi's work count depends on its thread count, so an unpinned "
+                f"thread count makes the budget stop at a machine-dependent point (default "
+                f"{STRAIN_DESIGN_THREADS})"
+            )
+        if (
             self.strain_design_work_limit is None
             and self.strain_design_max_seconds is None
         ):
