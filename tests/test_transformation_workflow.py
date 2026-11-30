@@ -416,8 +416,10 @@ def test_ttest_uses_log2_of_each_linear_replicate():
     source = pd.DataFrame([[1.0, 5.0, 20.0]], index=["g1"])
     target = pd.DataFrame([[2.0, 40.0, 120.0]], index=["g1"])
     expected = gene_directions_from_replicates(np.log2(source + 1), np.log2(target + 1))
+    # The workflow adds the row each value was tested under; the statistics are unchanged.
     pd.testing.assert_frame_equal(
-        _gene_directions(source, target, DirectionConfig()), expected
+        _gene_directions(source, target, DirectionConfig()).drop(columns="tested_as"),
+        expected,
     )
 
 
@@ -1058,7 +1060,7 @@ def test_epsilon_defaults_to_the_published_per_reaction_rule():
                     significance="fold_change", ranking="fold_change", p_adjust="fdr_bh"
                 )
             },
-            "significance='ttest' only",
+            "significance='ttest' or 'limma' only",
         ),
     ],
 )
@@ -1434,3 +1436,81 @@ def test_a_transcript_keyed_annotation_also_labels_grouped_genes(tmp_path):
     # Transcripts that disagree are both shown rather than one silently chosen.
     assert _annotated_name("77", names) == "AAA/BBB"
     assert _annotated_name("0", names) == ""
+
+
+# --- limma and duplicate transcript rows -------------------------------------
+
+
+def test_limma_accepts_the_p_value_options():
+    config = _config(
+        direction=DirectionConfig(
+            significance="limma", p_adjust="fdr_bh", min_abs_log2fc=0.1
+        )
+    )
+    assert config.direction.significance == "limma"
+
+
+def test_unknown_significance_test_is_refused():
+    with pytest.raises(ValueError, match="significance must be"):
+        _config(direction=DirectionConfig(significance="wilcoxon"))  # type: ignore[arg-type]
+
+
+def test_identical_transcript_rows_are_tested_once_and_copied_back():
+    index = ["10.1", "10.2", "20.1", "20.2", "30"]
+    source = pd.DataFrame(
+        [
+            [8.0, 8.1, 7.9],
+            [8.0, 8.1, 7.9],
+            [5.0, 5.0, 5.1],
+            [6.0, 6.1, 6.2],
+            [7.0, 7.1, 6.9],
+        ],
+        index=index,
+    )
+    target = source.copy()
+    target.loc[["10.1", "10.2"]] += 3.0
+    frame = _gene_directions(
+        source, target, DirectionConfig(), transcript_separator="."
+    )
+    # 10.1/10.2 are one measurement repeated; 20.1/20.2 differ, so they stay two tests.
+    assert frame.loc["10.1", "tested_as"] == frame.loc["10.2", "tested_as"] == "10"
+    assert frame.loc["20.1", "tested_as"] == "20.1"
+    assert list(frame.index) == index
+    assert frame.loc["10.1", "direction"] == frame.loc["10.2", "direction"] == 1
+    assert frame.attrs["n_rows"] == 5
+    assert frame.attrs["n_tested"] == 4
+    assert frame.attrs["n_rows_merged"] == 1
+
+
+def test_without_a_separator_every_row_is_its_own_test():
+    source = pd.DataFrame(np.full((2, 3), 8.0) + [0.0, 0.1, -0.1], index=["a.1", "a.2"])
+    frame = _gene_directions(source, source + 3.0, DirectionConfig())
+    assert list(frame["tested_as"]) == ["a.1", "a.2"]
+    assert frame.attrs["n_rows_merged"] == 0
+
+
+def test_a_unit_id_that_is_its_own_row_is_not_merged_into():
+    index = ["7", "7.1", "7.2"]
+    source = pd.DataFrame(np.full((3, 3), 8.0) + [0.0, 0.1, -0.1], index=index)
+    frame = _gene_directions(
+        source, source + 1.0, DirectionConfig(), transcript_separator="."
+    )
+    assert list(frame["tested_as"]) == index
+
+
+def test_missing_limma_is_a_workflow_error_not_a_silent_t_test(tmp_path, monkeypatch):
+    import cmm.omics.differential as differential
+
+    def unavailable(rscript="Rscript"):
+        raise differential.LimmaUnavailableError("limma is not installed (test)")
+
+    monkeypatch.setattr(differential, "limma_status", unavailable)
+    genes = ["g1", "g2"]
+    _write_expression(tmp_path / "s.csv", genes, np.ones((2, 3)))
+    _write_expression(tmp_path / "t.csv", genes, np.ones((2, 3)))
+    with pytest.raises(TransformationWorkflowError, match="limma is not installed"):
+        _gene_directions(
+            _read_expression(tmp_path / "s.csv"),
+            _read_expression(tmp_path / "t.csv"),
+            DirectionConfig(significance="limma"),
+        )

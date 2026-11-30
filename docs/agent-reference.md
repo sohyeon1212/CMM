@@ -136,7 +136,7 @@ candidate whose MIQP stops there is scored on its best solution, written with
 `miqp_proven_optimal = 0` and its `miqp_gap` in `transformation_ranking.csv`, counted in
 `ranking_provenance.n_work_limited`, and called out in the report. Other backends ignore it.
 
-`DirectionConfig(significance="ttest", p_value_cutoff=0.05, up_threshold=1.0,
+`DirectionConfig(significance="ttest"|"limma"|"fold_change", p_value_cutoff=0.05, up_threshold=1.0,
 down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, top_n_changed=200,
 ranking="p_value")`;
 `CandidateConfig(exclude_blocked=True, exclude_essential=True, essential_growth_fraction=0.20,
@@ -174,6 +174,13 @@ the external MOMA baseline is an opt-in cross-check.
   pass than the cut would keep. `min_abs_log2fc` also requires a minimum |log2FC| for a t-test
   gene (Valcárcel et al.'s 20% is 0.263); with many replicates tiny changes reach significance
   and would otherwise fill a P-ranked top-N set. 0 (default) is Yizhak et al.'s test alone.
+- **`significance="limma"` is Valcárcel et al.'s test.** It runs Bioconductor limma (`lmFit`,
+  `eBayes`, `topTable`, BH) through `Rscript`; `p_adjust`, `min_abs_log2fc` and P ranking apply
+  as for the t-test. Preflight `limma_available` stops the run when R or limma is missing, and
+  `direction_construction.limma` records the limma and R versions and the variance prior.
+  With `transcript_separator` set, identical transcript rows are tested once for every test
+  (`n_rows_tested`, `n_rows_merged_as_duplicate_transcripts`; `tested_as` column in
+  `03_direction/gene_differential_expression.csv`).
 - **Every numeric column after the gene id is one sample.** Preflight records
   `source_sample_columns` / `target_sample_columns` with the columns used, any non-numeric
   columns ignored, and any column holding one distinct integer per gene (an identifier such as
@@ -759,6 +766,9 @@ differential_expression(model, source, target, *, reference=None, up_threshold=1
                         down_threshold=1.0, pseudocount=1.0, reactions=None)
 gene_directions_from_replicates(source, target, *, p_value_cutoff=0.05,
                                 p_adjust="none", min_abs_log2fc=0.0)  # -> evidence frame
+gene_directions_limma(source, target, *, p_value_cutoff=0.05, p_adjust="none",
+                      min_abs_log2fc=0.0, rscript="Rscript")  # -> evidence frame + B, df_total
+limma_status(rscript="Rscript")  # -> {"limma", "R", "rscript"}; raises LimmaUnavailableError
 describe_expression_columns(frame)  # -> ExpressionColumns: .samples, .dropped,
                                     #    .identifier_like, .warnings()
 linear_expression(values, scale)          # 2**x for scale="log2"; values as given if "linear"

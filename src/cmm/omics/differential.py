@@ -215,6 +215,203 @@ def gene_directions_from_replicates(
     return frame
 
 
+LIMMA_SCRIPT = "limma_moderated_t.R"
+
+
+class LimmaUnavailableError(RuntimeError):
+    """Rscript or the Bioconductor ``limma`` package cannot be used."""
+
+
+def _rscript_environment() -> dict[str, str]:
+    import os
+
+    environment = dict(os.environ)
+    environment.update({"TZ": "UTC", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
+    return environment
+
+
+def _finite_or_text(value: float) -> float | str:
+    return value if math.isfinite(value) else ("Inf" if value > 0 else "-Inf")
+
+
+def limma_status(rscript: str = "Rscript") -> dict[str, str]:
+    """Versions of R and limma that :func:`gene_directions_limma` would use.
+
+    Raises :class:`LimmaUnavailableError` naming what is missing, so a workflow can stop before
+    its expensive stages rather than after them.
+    """
+
+    import shutil
+    import subprocess
+
+    executable = shutil.which(rscript)
+    if executable is None:
+        raise LimmaUnavailableError(
+            f"Rscript executable {rscript!r} was not found; significance='limma' calls the "
+            "Bioconductor limma package through R"
+        )
+    completed = subprocess.run(
+        [
+            executable,
+            "--vanilla",
+            "-e",
+            'cat(as.character(packageVersion("limma")), "\\n", '
+            'R.version$major, ".", R.version$minor, "\\n", sep = "")',
+        ],
+        env=_rscript_environment(),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise LimmaUnavailableError(
+            "the Bioconductor package 'limma' is not installed for "
+            f"{executable}: {detail or 'no output'}. Install it with "
+            "BiocManager::install('limma')"
+        )
+    lines = completed.stdout.decode("utf-8", errors="replace").split()
+    return {"limma": lines[0], "R": lines[1], "rscript": executable}
+
+
+def gene_directions_limma(
+    source: "pd.DataFrame",
+    target: "pd.DataFrame",
+    *,
+    p_value_cutoff: float = 0.05,
+    p_adjust: Literal["none", "fdr_bh"] = "none",
+    min_abs_log2fc: float = 0.0,
+    rscript: str = "Rscript",
+) -> "pd.DataFrame":
+    """Discretize replicate expression by limma's moderated t-test (Valcárcel et al. 2019).
+
+    Valcárcel et al. select changed genes with limma (Ritchie et al. 2015) in every data set
+    they analyse; for the prostate cancer data the cut is a BH-adjusted P < 0.05. limma fits a
+    linear model per gene and shrinks each gene's residual variance toward a prior estimated
+    from all genes (empirical Bayes, Smyth 2004). With few replicates per state that borrowing
+    is what separates it from :func:`gene_directions_from_replicates`'s ordinary t-test, so the
+    two tests can pass very different gene sets on the same data.
+
+    CMM does not reimplement limma: this calls the Bioconductor package through ``Rscript``
+    (``lmFit`` on a two-group design, ``eBayes``, ``topTable`` with BH adjustment) and returns
+    its statistics unchanged. Because the variance prior is estimated from every row, the rows
+    passed in are the tested population: pass the whole measured gene set, not only the model's
+    genes, to match a whole-array analysis, and pass each gene once.
+
+    Both frames are indexed by gene with one column per replicate, already on the log2 scale.
+    ``p_adjust`` and ``min_abs_log2fc`` behave as in :func:`gene_directions_from_replicates`.
+    The returned frame has the same columns as that function plus limma's ``B`` statistic and
+    moderated degrees of freedom; ``frame.attrs["limma"]`` records the R and limma versions.
+    """
+
+    import subprocess
+    import tempfile
+    from importlib import resources
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+
+    if min_abs_log2fc < 0.0:
+        raise ValueError("min_abs_log2fc must be non-negative")
+    if not 0.0 < p_value_cutoff <= 1.0:
+        raise ValueError("p_value_cutoff must be in (0, 1]")
+    if p_adjust not in ("none", "fdr_bh"):
+        raise ValueError("p_adjust must be 'none' or 'fdr_bh'")
+    shared = source.index.intersection(target.index)
+    if not len(shared):
+        raise ValueError(
+            "source and target expression share no gene ids; check that both use the same "
+            "identifier system"
+        )
+    if source.shape[1] < 2 or target.shape[1] < 2:
+        raise ValueError(
+            "limma needs at least two replicates on each side; this pair has "
+            f"{source.shape[1]} and {target.shape[1]}. Use gene_directions() for a "
+            "fold-change cut, and state that the published test was not applied."
+        )
+    src, tgt = source.loc[shared], target.loc[shared]
+    if src.isna().to_numpy().any() or tgt.isna().to_numpy().any():
+        raise ValueError("expression for limma must not contain missing values")
+
+    status = limma_status(rscript)
+    script = resources.files("cmm.omics").joinpath(LIMMA_SCRIPT)
+    with (
+        tempfile.TemporaryDirectory(prefix="cmm-limma-") as tmp,
+        resources.as_file(script) as script_path,
+    ):
+        work = Path(tmp)
+        values = pd.concat([src, tgt], axis=1)
+        values.columns = [f"source_{i}" for i in range(1, src.shape[1] + 1)] + [
+            f"target_{i}" for i in range(1, tgt.shape[1] + 1)
+        ]
+        values.index = [str(gene) for gene in values.index]
+        values.to_csv(work / "input.csv", index_label="gene_id", float_format="%.17g")
+        completed = subprocess.run(
+            [
+                status["rscript"],
+                "--vanilla",
+                str(script_path),
+                str(work / "input.csv"),
+                str(src.shape[1]),
+                str(work / "output.csv"),
+                str(work / "versions.txt"),
+            ],
+            env=_rscript_environment(),
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = "\n".join(
+                stream.decode("utf-8", errors="replace").strip()
+                for stream in (completed.stdout, completed.stderr)
+            ).strip()
+            raise LimmaUnavailableError(
+                f"limma failed ({completed.returncode}): {detail}"
+            )
+        result = pd.read_csv(work / "output.csv", dtype={"gene_id": str})
+        versions = dict(
+            line.split("=", 1)
+            for line in (work / "versions.txt").read_text().splitlines()
+            if "=" in line
+        )
+
+    result.index = list(shared)
+    if list(result["gene_id"]) != [str(gene) for gene in shared]:
+        raise LimmaUnavailableError(
+            "limma returned genes in a different order than given"
+        )
+    frame = pd.DataFrame(
+        {
+            "log2_fold_change": result["log2_fold_change"].to_numpy(),
+            "t_statistic": result["t_statistic"].to_numpy(),
+            "p_value": result["p_value"].to_numpy(),
+        },
+        index=shared,
+    )
+    if p_adjust == "fdr_bh":
+        frame["p_adjusted"] = result["p_adjusted_bh"].to_numpy()
+        frame["significant"] = frame["p_adjusted"] < p_value_cutoff
+    else:
+        frame["significant"] = frame["p_value"] < p_value_cutoff
+    if min_abs_log2fc > 0.0:
+        frame["significant"] &= frame["log2_fold_change"].abs() >= min_abs_log2fc
+    frame["direction"] = np.where(
+        ~frame["significant"], 0, np.where(frame["log2_fold_change"] > 0, 1, -1)
+    ).astype(int)
+    frame["B"] = result["B"].to_numpy()
+    frame["df_total"] = result["df_total"].to_numpy()
+    frame.attrs["limma"] = {
+        "limma": versions.get("limma", status["limma"]),
+        "R": versions.get("R", status["R"]),
+        # limma reports an infinite prior df when every gene shares one variance; JSON has
+        # no infinity, so that case is written as the string limma prints.
+        "df_prior": _finite_or_text(float(result["df_prior"].iloc[0])),
+        "s2_prior": float(result["s2_prior"].iloc[0]),
+        "n_genes_tested": int(len(frame)),
+    }
+    return frame
+
+
 def gene_directions_by_fold_change(
     source: "pd.DataFrame",
     target: "pd.DataFrame",

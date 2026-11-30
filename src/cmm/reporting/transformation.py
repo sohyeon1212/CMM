@@ -872,6 +872,28 @@ def _compose(
                     "value": direction.get("n_genes_significant"),
                 },
                 {
+                    "setting": "tests run (identical transcript rows tested once)",
+                    "value": (
+                        f"{direction.get('n_rows_tested')} "
+                        f"({direction.get('n_rows_merged_as_duplicate_transcripts')} "
+                        "duplicate rows merged)"
+                    )
+                    if direction.get("n_rows_tested") is not None
+                    else "not recorded",
+                },
+                *(
+                    [
+                        {
+                            "setting": "limma (Bioconductor, via Rscript)",
+                            "value": f"limma {direction['limma'].get('limma')}, "
+                            f"R {direction['limma'].get('R')}; prior df "
+                            f"{_number(direction['limma'].get('df_prior'))}",
+                        }
+                    ]
+                    if isinstance(direction.get("limma"), dict)
+                    else []
+                ),
+                {
                     "setting": "reactions labelled changed",
                     "value": direction.get("n_reactions_labelled"),
                 },

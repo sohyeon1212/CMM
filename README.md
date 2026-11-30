@@ -69,8 +69,12 @@ Both runnable workflows are indexed in [examples](examples/README.md).
 For a new study, set the exact model, source/target expression files, condition and epsilon.
 Expression inputs are finite, non-negative **linear**
 measurements: a linear file is put on the log2 scale (`log2(value + 1)` per replicate) for both
-the iMAT discretisation and the direction tests. Use the t-test for replicated measurements and explicitly
-select fold-change thresholds for single measurements. Confirm source → target before running.
+the iMAT discretisation and the direction tests. Use the t-test (Yizhak et al.) or limma's
+moderated t-test (`direction.significance="limma"`, the test Valcárcel et al. used for rMTA)
+for replicated measurements, and explicitly select fold-change thresholds for single
+measurements. The limma option calls Bioconductor `limma` through `Rscript`, so it needs R
+with limma installed (see [Reproducible installation](#reproducible-installation)). Confirm
+source → target before running.
 
 Both methods require an MIQP-capable Gurobi or CPLEX installation. The reference state follows
 the papers: the rMTA discretisation (`imat_delta`, chosen per data set), iMAT, and the mean of
@@ -190,10 +194,13 @@ For the equivalent manual PowerShell flow, bootstrap with
 `irm https://astral.sh/uv/0.12.5/install.ps1 | iex`, invoke
 `$env:USERPROFILE\.local\bin\uv.exe`, and confirm it reports 0.12.5 before running the
 `python install` and `sync --frozen` subcommands. R is optional for the scientific services,
-workflow analysis, CLI validation, and desktop application.
+workflow analysis, CLI validation, and desktop application, with one exception: SC-02 with
+`direction.significance="limma"` runs Bioconductor limma through `Rscript` during the analysis,
+and its preflight stops the run when R or limma is missing.
 
-Publication rendering additionally requires R. In a source checkout, `renv.lock` pins R 4.3.2
-and every renderer package. Restore it, then expose the project library to the current shell;
+Publication rendering additionally requires R. In a source checkout, `renv.lock` pins R 4.3.2,
+every renderer package, and, from Bioconductor 3.18, `limma` 3.58.1 with its dependency
+`statmod` 1.5.2 (plus `BiocManager`/`BiocVersion`, which renv uses to reach Bioconductor). Restore it, then expose the project library to the current shell;
 the export is needed because CMM deliberately launches `Rscript --vanilla`.
 
 macOS/Linux/WSL:
@@ -219,7 +226,13 @@ runtime packages directly:
 
 ```bash
 Rscript --vanilla -e "install.packages(c('jsonlite','ggplot2','ggrepel','patchwork','svglite','ragg'), repos='https://cloud.r-project.org')"
+# only for SC-02 significance="limma" (R 4.3 pairs with Bioconductor 3.18):
+Rscript --vanilla -e "install.packages('BiocManager', repos='https://cloud.r-project.org'); BiocManager::install('limma', version='3.18', update=FALSE, ask=FALSE)"
 ```
+
+Each SC-02 run that used limma records the limma and R versions it ran in
+`00_summary.json` (`direction_construction.limma`) and in its preflight record
+`limma_available`.
 
 That follows current CRAN rather than the publication lock. For an exactly reproducible
 manuscript render, restore `renv.lock` from the matching Git checkout, sdist, or GitHub source
@@ -229,7 +242,7 @@ packages enforce their declared compatible dependency minima. The runtime record
 versions in the figure manifest but does not reinterpret the repository lock. Exact versions
 come from `renv::restore()` and are compared with the complete lock by CI on all three OSes.
 
-The current lock records exact R/package versions and CRAN sources but has no per-package
+The current lock records exact R/package versions and CRAN or Bioconductor sources but has no per-package
 `Hash` fields. Do not add hashes by hand: regenerate them only from a fully materialized R
 4.3.2 library when a canonical `renv::snapshot()` diff preserves the complete package set and
 every recorded version.

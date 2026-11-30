@@ -377,3 +377,120 @@ def test_minimum_fold_change_keeps_only_large_significant_changes():
     assert not sized.loc["flat", "significant"]
     with pytest.raises(ValueError, match="min_abs_log2fc"):
         gene_directions_from_replicates(source, target, min_abs_log2fc=-1.0)
+
+
+# --- limma moderated t-test (Bioconductor, via Rscript) ----------------------
+
+
+def _limma_available() -> bool:
+    from cmm.omics.differential import LimmaUnavailableError, limma_status
+
+    try:
+        limma_status()
+    except LimmaUnavailableError:
+        return False
+    return True
+
+
+def requires_limma(test):
+    """Marked for ``-m`` selection, and skipped where R or limma is absent."""
+
+    skip = pytest.mark.skipif(
+        not _limma_available(),
+        reason="Rscript with Bioconductor limma is not installed",
+    )
+    return pytest.mark.requires_limma(skip(test))
+
+
+def _golden_matrix():
+    """40 genes x 6 samples; g1 up 1.5 and g2 down 1.0 in the last three columns."""
+
+    import numpy as np
+    import pandas as pd
+
+    i = np.arange(1, 41)[:, None]
+    j = np.arange(1, 7)[None, :]
+    values = 6 + ((i * 7 + j * 13) % 11) / 10
+    values[0, 3:] += 1.5
+    values[1, 3:] -= 1.0
+    index = [f"g{k}" for k in range(1, 41)]
+    source = pd.DataFrame(values[:, :3], index=index, columns=["a", "b", "c"])
+    target = pd.DataFrame(values[:, 3:], index=index, columns=["d", "e", "f"])
+    return source, target
+
+
+@requires_limma
+def test_limma_returns_the_packages_own_moderated_statistics():
+    from cmm.omics.differential import gene_directions_limma
+
+    source, target = _golden_matrix()
+    frame = gene_directions_limma(source, target, p_adjust="fdr_bh")
+    # Reference values from limma 3.58.1 itself (lmFit + eBayes + topTable, BH), computed
+    # directly in R on the same matrix; the wrapper must pass them through unchanged.
+    assert frame.loc["g1", "log2_fold_change"] == pytest.approx(1.733333333333333)
+    assert frame.loc["g1", "t_statistic"] == pytest.approx(6.506356969734484, rel=1e-9)
+    assert frame.loc["g1", "p_value"] == pytest.approx(9.41034952346166e-10, rel=1e-6)
+    assert frame.loc["g1", "p_adjusted"] == pytest.approx(
+        3.76413980938466e-08, rel=1e-6
+    )
+    assert frame.loc["g2", "t_statistic"] == pytest.approx(-5.630501223808692, rel=1e-9)
+    assert frame.loc["g1", "B"] == pytest.approx(14.07841185085539, rel=1e-6)
+    assert frame.loc["g3", "p_value"] == pytest.approx(0.382421460445779, rel=1e-6)
+    assert list(frame.index) == list(source.index)
+    assert frame.loc["g1", "direction"] == 1 and frame.loc["g2", "direction"] == -1
+    assert frame["direction"].abs().sum() == 2
+    assert frame.attrs["limma"]["n_genes_tested"] == 40
+    assert (
+        frame.attrs["limma"]["df_prior"] == "Inf"
+    )  # one shared variance, as limma reports
+
+
+@requires_limma
+def test_limma_frame_matches_the_t_test_frame_columns():
+    from cmm.omics.differential import (
+        gene_directions_from_replicates,
+        gene_directions_limma,
+    )
+
+    source, target = _golden_matrix()
+    limma = gene_directions_limma(source, target)
+    ttest = gene_directions_from_replicates(source, target)
+    assert set(ttest.columns) <= set(limma.columns)
+    assert "p_adjusted" not in limma  # only with p_adjust="fdr_bh"
+
+
+@requires_limma
+def test_limma_minimum_fold_change_and_raw_cutoff():
+    from cmm.omics.differential import gene_directions_limma
+
+    source, target = _golden_matrix()
+    frame = gene_directions_limma(source, target, min_abs_log2fc=1.6)
+    assert frame["direction"].to_dict()["g1"] == 1
+    assert frame["direction"].to_dict()["g2"] == 0  # |log2FC| 1.5 < 1.6
+
+
+def test_limma_validates_inputs_before_calling_r():
+    import numpy as np
+    import pandas as pd
+
+    from cmm.omics.differential import gene_directions_limma
+
+    one = pd.DataFrame(np.ones((2, 1)), index=["a", "b"])
+    three = pd.DataFrame(np.ones((2, 3)), index=["a", "b"])
+    with pytest.raises(ValueError, match="two replicates"):
+        gene_directions_limma(one, three)
+    with pytest.raises(ValueError, match="share no gene ids"):
+        gene_directions_limma(three, three.set_axis(["x", "y"]))
+    with pytest.raises(ValueError, match="p_adjust"):
+        gene_directions_limma(three, three, p_adjust="holm")
+    gap = three.copy()
+    gap.iloc[0, 0] = np.nan
+    with pytest.raises(ValueError, match="missing values"):
+        gene_directions_limma(gap, three)
+
+
+def test_limma_status_names_a_missing_rscript():
+    from cmm.omics.differential import LimmaUnavailableError, limma_status
+
+    with pytest.raises(LimmaUnavailableError, match="was not found"):
+        limma_status("no-such-rscript-cmm")

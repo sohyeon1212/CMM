@@ -457,8 +457,17 @@ that intends to follow the paper must set both:
   gene-level evidence, the source genes' iMAT classes (`gene_expression_states.csv`), the iMAT
   pattern with v_ref (`imat_reference_pattern.csv`) and `settings.json`.
 
-The published significance test is a Student's t-test over replicates, implemented as
-`gene_directions_from_replicates`. It is what the SC-02 workflow and the GUI's Revert
+Valcárcel et al. (2019) select changed genes with limma's moderated t-test in every data set.
+`gene_directions_limma` runs the Bioconductor package itself through `Rscript` and returns its
+statistics unchanged; CMM does not reimplement it. `test_differential.py` checks the returned
+log2FC, moderated t, P, BH-adjusted P and B against values limma 3.58.1 produced directly in R
+on the same matrix (marker `requires_limma`), and `test_transformation_workflow.py` checks that
+a missing limma is a workflow error rather than a silent t-test. With `transcript_separator`
+set, identical transcript rows of one gene are tested once and copied back
+(`test_transformation_workflow.py`).
+
+The published significance test of Yizhak et al. is a Student's t-test over replicates,
+implemented as `gene_directions_from_replicates`. It is what the SC-02 workflow and the GUI's Revert
 Metabolism tab run whenever both expression files carry at least two replicate columns. Data
 that cannot support it fall back to a fold-change cut — `gene_directions` on a pair of vectors,
 or `gene_directions_by_fold_change` on the same replicate frames — which is not the published

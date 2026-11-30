@@ -138,9 +138,19 @@ reaction-level validation analyses, so the grouping is conservative — it can s
 coupled set but never merge two, and the candidate count is an upper bound on theirs. This is
 not a departure from rMTA, which ranks gene knockouts and applies no coupling reduction.
 
-Use the t-test whenever both files carry replicates: it is what the paper specifies, and
-`gene_directions_from_replicates` implements it. Fall back to a fold-change cut only for
+Use the t-test whenever both files carry replicates: it is what Yizhak et al. specify, and
+`gene_directions_from_replicates` implements it. Valcárcel et al. (rMTA) selected changed genes
+with limma's moderated t-test instead; when the user asks for limma, set
+`direction.significance="limma"`. It calls the Bioconductor package through `Rscript`, so R
+with `limma` must be installed (preflight `limma_available` stops the run otherwise — never
+fall back to the t-test). limma estimates its variance prior from every row it is given, so
+the expression rows are the tested population. Fall back to a fold-change cut only for
 single-measurement data, and say that the published test was not applied.
+
+With `transcript_separator` set, transcript rows of one gene that carry identical values (a
+gene-level measurement written once per transcript) are tested once and the result copied back
+to each transcript; `direction_construction` records `n_rows_tested` and
+`n_rows_merged_as_duplicate_transcripts`.
 
 ## Validate before handoff
 

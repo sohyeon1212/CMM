@@ -51,7 +51,9 @@ if TYPE_CHECKING:  # heavy imports stay out of module import time
 
     from cmm.omics.expression import ExpressionScale
 
-SignificanceTest = Literal["ttest", "fold_change"]
+SignificanceTest = Literal["ttest", "limma", "fold_change"]
+#: Tests that produce a P value per gene, so p_adjust, min_abs_log2fc and P ranking apply.
+P_VALUE_TESTS = ("ttest", "limma")
 TransformationMethod = Literal["mta", "rmta"]
 PerturbationLevel = Literal["gene", "reaction"]
 ChangedRanking = Literal["p_value", "fold_change"]
@@ -136,6 +138,9 @@ class CandidateConfig:
 class DirectionConfig:
     """How the two expression states become a per-reaction desired direction of change."""
 
+    #: ``"ttest"`` is Yizhak et al.'s Student's t-test; ``"limma"`` is the moderated t-test
+    #: Valcárcel et al. (2019) used for every rMTA data set, run by the Bioconductor package
+    #: through Rscript; ``"fold_change"`` is the cut for single-measurement data.
     significance: SignificanceTest = "ttest"
     p_value_cutoff: float = 0.05  # paper: P < 0.05
     up_threshold: float = 1.0  # used only when significance="fold_change"
@@ -151,27 +156,29 @@ class DirectionConfig:
     ranking: ChangedRanking = "p_value"
 
     def validate(self) -> None:
+        if self.significance not in ("ttest", "limma", "fold_change"):
+            raise ValueError("significance must be 'ttest', 'limma' or 'fold_change'")
         if not 0.0 < self.p_value_cutoff <= 1.0:
             raise ValueError("p_value_cutoff must be in (0, 1]")
         if self.p_adjust not in ("none", "fdr_bh"):
             raise ValueError("p_adjust must be 'none' or 'fdr_bh'")
-        if self.p_adjust != "none" and self.significance != "ttest":
-            raise ValueError("p_adjust applies to significance='ttest' only")
+        if self.p_adjust != "none" and self.significance not in P_VALUE_TESTS:
+            raise ValueError("p_adjust applies to significance='ttest' or 'limma' only")
         if self.min_abs_log2fc < 0:
             raise ValueError("min_abs_log2fc must be non-negative")
-        if self.min_abs_log2fc > 0 and self.significance != "ttest":
+        if self.min_abs_log2fc > 0 and self.significance not in P_VALUE_TESTS:
             raise ValueError(
-                "min_abs_log2fc applies to significance='ttest'; a fold-change run already "
-                "cuts on up_threshold/down_threshold"
+                "min_abs_log2fc applies to significance='ttest' or 'limma'; a fold-change run "
+                "already cuts on up_threshold/down_threshold"
             )
         if self.up_threshold < 0 or self.down_threshold < 0:
             raise ValueError("fold-change thresholds must be non-negative")
         if self.top_n_changed is not None and self.top_n_changed < 1:
             raise ValueError("top_n_changed must be None or at least 1")
-        if self.ranking == "p_value" and self.significance != "ttest":
+        if self.ranking == "p_value" and self.significance not in P_VALUE_TESTS:
             raise ValueError(
-                "ranking='p_value' needs significance='ttest'; a fold-change run has no "
-                "P values to rank on"
+                "ranking='p_value' needs significance='ttest' or 'limma'; a fold-change run "
+                "has no P values to rank on"
             )
 
 
@@ -777,39 +784,118 @@ def _imat_state(model, expression, model_genes, config, role):
     return states, state
 
 
+def _collapse_duplicate_transcripts(
+    source: "pd.DataFrame",
+    target: "pd.DataFrame",
+    separator: str | None,
+) -> tuple["pd.DataFrame", "pd.DataFrame", dict[str, str]]:
+    """Test each gene once when its transcript rows carry the same values.
+
+    A gene-level array value written once per model transcript (``<entrez>.<n>``) is one
+    measurement repeated, not several. Left in, the copies count as separate tests in a
+    multiple-testing correction and as separate genes in limma's variance prior. Rows of one
+    knockout unit (:func:`cmm.features._perturbation.knockout_unit_id`) whose values are
+    identical in every sample are tested once under the unit id; transcripts with distinct
+    values stay separate rows, and a group whose unit id is itself a row is left unmerged.
+    Returns the frames to test and each original row's tested id.
+    """
+
+    from cmm.features._perturbation import knockout_unit_id
+
+    shared = source.index.intersection(target.index)
+    tested_as = {str(gene): str(gene) for gene in shared}
+    if not separator:
+        return source.loc[shared], target.loc[shared], tested_as
+    combined = source.loc[shared].join(target.loc[shared], lsuffix="_s", rsuffix="_t")
+    groups: dict[str, list[str]] = {}
+    for gene in shared:
+        groups.setdefault(knockout_unit_id(str(gene), separator), []).append(str(gene))
+    rename: dict[str, str] = {}
+    drop: list[str] = []
+    for unit, members in groups.items():
+        # A unit id that is itself a row (an unsuffixed id beside suffixed ones) leaves the
+        # group ambiguous, so it is left as separate tests.
+        if len(members) < 2 or unit in tested_as:
+            continue
+        rows = combined.loc[members].to_numpy()
+        if (rows == rows[0]).all():
+            keep, *rest = sorted(members)
+            rename[keep] = unit
+            drop.extend(rest)
+            for member in members:
+                tested_as[member] = unit
+    keep_index = [gene for gene in shared if str(gene) not in set(drop)]
+    src = source.loc[keep_index].rename(index=rename)
+    tgt = target.loc[keep_index].rename(index=rename)
+    return src, tgt, tested_as
+
+
 def _gene_directions(
     source: "pd.DataFrame",
     target: "pd.DataFrame",
     config: DirectionConfig,
     scale: "ExpressionScale" = "linear",
+    transcript_separator: str | None = None,
 ) -> "pd.DataFrame":
-    """Compare expression in log2 space, whichever scale the files are stored on."""
+    """Compare expression in log2 space, whichever scale the files are stored on.
+
+    Duplicate transcript rows are tested once (:func:`_collapse_duplicate_transcripts`) and the
+    result is copied back to every original row, so the returned frame is still keyed by the
+    expression file's ids; ``tested_as`` names the row each one was tested under.
+    """
 
     from cmm.omics.differential import (
+        LimmaUnavailableError,
         gene_directions_by_fold_change,
         gene_directions_from_replicates,
+        gene_directions_limma,
     )
     from cmm.omics.expression import log2_expression
 
     source_log2 = log2_expression(source, scale, _EXPRESSION_PSEUDOCOUNT)
     target_log2 = log2_expression(target, scale, _EXPRESSION_PSEUDOCOUNT)
+    source_log2, target_log2, tested_as = _collapse_duplicate_transcripts(
+        source_log2, target_log2, transcript_separator
+    )
     try:
         if config.significance == "ttest":
-            return gene_directions_from_replicates(
+            tested = gene_directions_from_replicates(
                 source_log2,
                 target_log2,
                 p_value_cutoff=config.p_value_cutoff,
                 p_adjust=config.p_adjust,
                 min_abs_log2fc=config.min_abs_log2fc,
             )
-        return gene_directions_by_fold_change(
-            source_log2,
-            target_log2,
-            up_threshold=config.up_threshold,
-            down_threshold=config.down_threshold,
-        )
-    except ValueError as error:
+        elif config.significance == "limma":
+            tested = gene_directions_limma(
+                source_log2,
+                target_log2,
+                p_value_cutoff=config.p_value_cutoff,
+                p_adjust=config.p_adjust,
+                min_abs_log2fc=config.min_abs_log2fc,
+            )
+        else:
+            tested = gene_directions_by_fold_change(
+                source_log2,
+                target_log2,
+                up_threshold=config.up_threshold,
+                down_threshold=config.down_threshold,
+            )
+    except (ValueError, LimmaUnavailableError) as error:
         raise TransformationWorkflowError(str(error)) from error
+    attrs = dict(tested.attrs)
+    tested.index = [str(gene) for gene in tested.index]
+    frame = tested.loc[list(tested_as.values())].copy()
+    frame.index = list(tested_as)
+    frame.insert(0, "tested_as", list(tested_as.values()))
+    frame.attrs = {
+        **attrs,
+        "n_rows": len(tested_as),
+        "n_tested": len(tested),
+        "n_rows_merged": len(tested_as) - len(tested),
+        "transcript_separator": transcript_separator,
+    }
+    return frame
 
 
 def _build_candidates(
@@ -888,6 +974,21 @@ def run_transformation_target_discovery(
     solvers.require(
         "MIQP", model.solver.interface, feature=f"published {config.method.upper()}"
     )
+    if config.direction.significance == "limma":
+        # A stop, like the MIQP gate: the test runs after the expensive reference stage, and
+        # substituting the ordinary t-test would change the changed set.
+        from cmm.omics.differential import LimmaUnavailableError, limma_status
+
+        try:
+            limma_versions = limma_status()
+        except LimmaUnavailableError as error:
+            raise TransformationWorkflowError(str(error)) from error
+        check(
+            "limma_available",
+            True,
+            limma_versions,
+            "significance='limma' calls the Bioconductor limma package through Rscript",
+        )
 
     source_expression = _read_expression(
         Path(config.source_expression_path), config.expression_scale
@@ -1007,6 +1108,7 @@ def run_transformation_target_discovery(
             target_expression,
             config.direction,
             config.expression_scale,
+            config.transcript_separator,
         )
         gene_dirs = {gene: int(value) for gene, value in genes["direction"].items()}
         direction = reaction_directions(model, gene_dirs, reference=reference)
@@ -1043,6 +1145,15 @@ def run_transformation_target_discovery(
             "min_abs_log2fc": config.direction.min_abs_log2fc,
             "n_genes_compared": int(len(genes)),
             "n_genes_significant": int(genes["significant"].sum()),
+            # Duplicate transcript rows are tested once; these say how many tests ran.
+            "n_rows_tested": int(genes.attrs.get("n_tested", len(genes))),
+            "n_rows_merged_as_duplicate_transcripts": int(
+                genes.attrs.get("n_rows_merged", 0)
+            ),
+            "n_tested_significant": int(
+                genes.drop_duplicates("tested_as")["significant"].sum()
+            ),
+            **({"limma": dict(genes.attrs["limma"])} if "limma" in genes.attrs else {}),
             "n_reactions_labelled": n_labelled,
             "n_reactions_changed": n_changed,
             "changed_set_in_published_range": low <= n_changed <= high,

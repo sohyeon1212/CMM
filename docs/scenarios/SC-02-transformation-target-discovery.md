@@ -142,9 +142,18 @@ A linear file is transformed with `log2(value + 1)` per replicate before the com
 log2 file is compared as given. Fold-change thresholds therefore apply in log2 space either
 way. The transforms and pseudocount are recorded in provenance.
 
-**With replicates, use the t-test.** That is what the paper specifies, and CMM implements it
-as `gene_directions_from_replicates`. Fall back to a fold-change cut only when the data has
-one measurement per gene, and say so.
+**With replicates, use the t-test.** That is what Yizhak et al. specify, and CMM implements it
+as `gene_directions_from_replicates`. Valcárcel et al. (rMTA) used limma's moderated t-test in
+every data set; `significance="limma"` runs it through the Bioconductor package
+(`gene_directions_limma`, which needs `Rscript` with `limma`). With few replicates the two
+tests can pass very different gene sets: on GSE75193 (3 vs 3) a BH-adjusted P < 0.05 passes
+83 of 11,497 array genes under limma and none under the ordinary t-test. limma's variance prior
+comes from every row it is given, so supply the whole measured gene set to reproduce a
+whole-array analysis. Fall back to a fold-change cut only when the data has one measurement
+per gene, and say so.
+
+With `transcript_separator` set, identical transcript rows of one gene are tested once, so a
+gene-level value repeated per transcript is not counted as several tests.
 
 The changed set is then cut to the most differentially expressed reactions. Yizhak et al. keep
 the top 100–200 after a raw P < 0.05 t-test. Valcárcel et al. instead tune the P, FDR or B

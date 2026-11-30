@@ -8,6 +8,24 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **SC-02 can select changed genes with limma.** `DirectionConfig(significance="limma")` runs
+  Bioconductor limma's moderated t-test (`lmFit`, `eBayes`, `topTable`, BH) through `Rscript`,
+  the test Valcárcel et al. (2019) used for every rMTA data set; `p_adjust`, `min_abs_log2fc`
+  and P ranking apply as for the t-test. A new preflight check, `limma_available`, stops the
+  run before the reference stage when R or limma is missing, and the run summary records the
+  limma and R versions. In a reproduction of the paper's PC-3 analysis (GSE75193, 3 vs 3), the
+  ordinary t-test with BH-adjusted P < 0.05 left 21 changed reactions against the paper's 136.
+  New public functions: `cmm.omics.gene_directions_limma`, `limma_status`,
+  `LimmaUnavailableError`; new test marker `requires_limma`. `renv.lock` now also pins Bioconductor 3.18
+  `limma` 3.58.1 with `statmod` 1.5.2, `BiocManager` and `BiocVersion`, and the README gives the
+  install command for wheel-only users.
+
+- **Identical transcript rows are tested once.** With `transcript_separator` set, SC-02 tests a
+  gene whose transcript rows carry the same values once and copies the result back to each
+  transcript, so a gene-level measurement repeated per transcript no longer counts as several
+  tests in a BH correction or in limma's variance prior. Raw t-test P values are unchanged;
+  BH-adjusted values can be. `gene_differential_expression.csv` gains a `tested_as` column.
+
 - **SC-01 flags a condition that restates the medium.** A new preflight check,
   `condition_overlaps_medium`, lists exchanges that both the `medium` and the `condition` bound,
   and the run summary repeats it. Restating a medium exchange in the condition looks harmless
