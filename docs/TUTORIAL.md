@@ -345,10 +345,13 @@ Ranks gene/reaction knockouts that move a **source** (e.g. disease) state toward
    0.3 and 0.7), the sample agreement **β** (100%), and iMAT's activity **ε** (1).
 3. Choose the **Significance test**. With at least two replicates on each side, `t-test`
    applies Yizhak et al.'s (2013) step 2 — a per-gene Student's t-test at the **P cutoff**,
-   split three ways — which is the published route. With fewer, the option is disabled and
-   the tab cuts on the **Fold-change threshold** instead; the note under the fields says which
-   applies and why. Whichever ran also orders the **Top changed reactions** cut: smallest gene
-   P value for the t-test, largest |log2FC| for fold change.
+   split three ways — and `limma` applies the moderated t-test Valcárcel et al. (2019) used
+   for rMTA (Bioconductor limma through `Rscript`, so R with limma must be installed; load the
+   whole measured gene set, since limma estimates its variance prior from every row). Both
+   honour **P-value adjustment** (raw or Benjamini-Hochberg). With fewer replicates, both are
+   disabled and the tab cuts on the **Fold-change threshold** instead; the note under the
+   fields says which applies and why. Whichever ran also orders the **Top changed reactions**
+   cut: smallest gene P value for the t-test and limma, largest |log2FC| for fold change.
 4. **Run Revert.** The table ranks targets by score (best row highlighted); the summary names
    the top normalization target and states the test, how many genes were called changed, and
    how many reactions were labelled. The source reference is the papers' iMAT-plus-sampling

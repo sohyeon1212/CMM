@@ -19,6 +19,9 @@ obsolete internal planning documents are removed from the public source tree.
   `LimmaUnavailableError`; new test marker `requires_limma`. `renv.lock` now also pins Bioconductor 3.18
   `limma` 3.58.1 with `statmod` 1.5.2, `BiocManager` and `BiocVersion`, and the README gives the
   install command for wheel-only users.
+  The GUI's Revert tab offers the same test as **limma (moderated t-test)**, enabled with at
+  least two replicates per side like the t-test; its P cutoff, P-value adjustment and minimum
+  fold change apply, and an export records the R and limma versions.
 
 - **Identical transcript rows are tested once.** With `transcript_separator` set, SC-02 tests a
   gene whose transcript rows carry the same values once and copies the result back to each

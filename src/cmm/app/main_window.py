@@ -102,6 +102,7 @@ from cmm.omics.conditions import (
 from cmm.omics.differential import (
     gene_directions_by_fold_change,
     gene_directions_from_replicates,
+    gene_directions_limma,
     reaction_directions,
     restrict_to_top_changed,
 )
@@ -300,6 +301,10 @@ def _read_expression_vector(path: str) -> dict[str, float]:
 #: :func:`cmm.omics.differential.gene_log2_fold_change`'s default, which is what keeps a
 #: one-column linear file scoring identically through the old and the new direction routes.
 _LOG2_PSEUDOCOUNT = 1.0
+
+#: Direction-map tests that need replicate columns and cut on a gene P value; the revert tab
+#: offers them only when both files carry at least two replicates.
+_REPLICATE_TESTS = ("ttest", "limma")
 
 #: Widest a stage box's input is allowed to grow. The fields are told to fill their column so
 #: that every stage starts at the same x, but the column is as wide as the left panel, and a
@@ -504,9 +509,10 @@ class CmmMainWindow(QMainWindow):
         self._map_background: "np.ndarray | None" = None
         self._revert_source_expression: "pd.DataFrame | None" = None
         self._revert_target_expression: "pd.DataFrame | None" = None
-        # The tab falls back to a fold-change cut on data that cannot carry a t-test; these
-        # separate that fallback from a fold-change run the user asked for.
-        self._revert_significance_forced = False
+        # The tab falls back to a fold-change cut on data that cannot carry a replicate test
+        # (t-test or limma); this remembers which test it fell back from, so that fallback is
+        # told apart from a fold-change run the user asked for and undone when replicates arrive.
+        self._revert_significance_forced: str | None = None
         self._revert_significance_syncing = False
         # Everything the last successful revert run produced, kept for "Export results…".
         self._revert_last_run: dict[str, object] | None = None
@@ -3168,8 +3174,8 @@ class CmmMainWindow(QMainWindow):
             "A gene counts as changed when |log2 fold change| reaches this. 1.0 means a "
             "two-fold change.\n\n"
             "Used only when the significance test above is 'fold change'. Yizhak et al. use a "
-            "Student's t-test at P < 0.05 instead, which this tab runs whenever both files "
-            "carry at least two replicate columns."
+            "Student's t-test at P < 0.05 and Valcárcel et al. limma instead; both need at "
+            "least two replicate columns in each file."
         )
         self.revert_top_changed_spin = QSpinBox()
         self.revert_top_changed_spin.setRange(0, 100000)
@@ -3186,15 +3192,21 @@ class CmmMainWindow(QMainWindow):
         )
         self.revert_significance_combo = QComboBox()
         self.revert_significance_combo.addItem("t-test (P value)", "ttest")
+        self.revert_significance_combo.addItem("limma (moderated t-test)", "limma")
         self.revert_significance_combo.addItem("fold change", "fold_change")
         self.revert_significance_combo.setToolTip(
             "t-test: Yizhak et al.'s (2013) step 2 — Student's t-test per gene across the "
-            "replicate columns, split three ways at the P cutoff. This is the published "
-            "route and needs at least two replicates in each file.\n"
+            "replicate columns, split three ways at the P cutoff. Needs at least two "
+            "replicates in each file.\n"
+            "limma: the moderated t-test Valcárcel et al. (2019) use for rMTA — the "
+            "Bioconductor limma package (lmFit, eBayes) run through Rscript, so R with limma "
+            "must be installed. It shrinks each gene's variance toward a prior estimated from "
+            "every row of the files, so load the whole measured gene set, not only the "
+            "model's genes. Needs at least two replicates in each file.\n"
             "fold change: cut on |log2 fold change| of the column means. All a single "
             "measurement per state supports; say so when reporting a result.\n\n"
             "Whichever is used also orders the 'top changed reactions' cut below: smallest "
-            "gene P value for the t-test, largest |log2FC| for fold change."
+            "gene P value for the t-test and limma, largest |log2FC| for fold change."
         )
         self.revert_p_value_spin = QDoubleSpinBox()
         self.revert_p_value_spin.setDecimals(4)
@@ -3202,8 +3214,8 @@ class CmmMainWindow(QMainWindow):
         self.revert_p_value_spin.setSingleStep(0.01)
         self.revert_p_value_spin.setValue(0.05)
         self.revert_p_value_spin.setToolTip(
-            "A gene counts as changed when its two-sided Student's t-test P value falls "
-            "below this. Yizhak et al. use P < 0.05.\n\n"
+            "A gene counts as changed when its two-sided P value (Student's t-test or limma's "
+            "moderated t-test) falls below this. Yizhak et al. use P < 0.05.\n\n"
             "Yizhak et al. cut on the raw P value; Valcárcel et al. cut on the FDR-adjusted "
             "one for the prostate cancer data. Either way the 'top changed reactions' cut is "
             "what limits the changed set."
@@ -3220,7 +3232,7 @@ class CmmMainWindow(QMainWindow):
             self._on_revert_significance_changed
         )
         direction_form.addRow("Significance test:", self.revert_significance_combo)
-        direction_form.addRow("t-test P cutoff:", self.revert_p_value_spin)
+        direction_form.addRow("P cutoff:", self.revert_p_value_spin)
         direction_form.addRow("P-value adjustment:", self.revert_p_adjust_combo)
         self.revert_min_fc_spin = QDoubleSpinBox()
         self.revert_min_fc_spin.setDecimals(3)
@@ -4511,43 +4523,43 @@ class CmmMainWindow(QMainWindow):
         """A user-driven pick of the test overrides the tab's own fallback for good."""
 
         if not self._revert_significance_syncing:
-            self._revert_significance_forced = False
+            self._revert_significance_forced = None
         self._update_revert_direction_controls()
 
     def _update_revert_direction_controls(self) -> None:
-        """Offer the t-test only when the loaded files can carry it, and say why not.
+        """Offer the replicate tests only when the loaded files can carry them, and say why not.
 
-        A t-test needs at least two replicates on each side. Leaving the option selectable on
-        a one-column file would trade a decision the user can make before running for a solver
-        error after it, so the option is disabled and the reason is stated next to it.
+        The t-test and limma both need at least two replicates on each side. Leaving them
+        selectable on a one-column file would trade a decision the user can make before running
+        for a solver error after it, so they are disabled and the reason is stated next to them.
         """
 
         combo = self.revert_significance_combo
         n_source, n_target = self._revert_replicate_counts()
         loaded = n_source and n_target
         can_ttest = n_source >= 2 and n_target >= 2
-        ttest_index = combo.findData("ttest")
-        item = combo.model().item(ttest_index)
-        if item is not None:
-            item.setEnabled(bool(can_ttest))
+        for test in _REPLICATE_TESTS:
+            item = combo.model().item(combo.findData(test))
+            if item is not None:
+                item.setEnabled(bool(can_ttest))
         # Dropping to fold change on a file that cannot be tested is the tab's decision, not
         # the user's, so it is remembered and undone once replicates arrive. A fold-change run
-        # the user chose while the t-test was available is left alone.
+        # the user chose while a replicate test was available is left alone.
         self._revert_significance_syncing = True
         try:
-            if not can_ttest and combo.currentData() == "ttest":
+            if not can_ttest and combo.currentData() in _REPLICATE_TESTS:
+                self._revert_significance_forced = combo.currentData()
                 combo.setCurrentIndex(combo.findData("fold_change"))
-                self._revert_significance_forced = True
             elif can_ttest and self._revert_significance_forced:
-                combo.setCurrentIndex(ttest_index)
-                self._revert_significance_forced = False
+                combo.setCurrentIndex(combo.findData(self._revert_significance_forced))
+                self._revert_significance_forced = None
         finally:
             self._revert_significance_syncing = False
-        significance = combo.currentData()
-        self.revert_p_value_spin.setEnabled(significance == "ttest")
-        self.revert_p_adjust_combo.setEnabled(significance == "ttest")
-        self.revert_min_fc_spin.setEnabled(significance == "ttest")
-        self.revert_fold_change_spin.setEnabled(significance != "ttest")
+        replicate_test = combo.currentData() in _REPLICATE_TESTS
+        self.revert_p_value_spin.setEnabled(replicate_test)
+        self.revert_p_adjust_combo.setEnabled(replicate_test)
+        self.revert_min_fc_spin.setEnabled(replicate_test)
+        self.revert_fold_change_spin.setEnabled(not replicate_test)
 
         if not loaded:
             note = (
@@ -4556,14 +4568,14 @@ class CmmMainWindow(QMainWindow):
             )
         elif can_ttest:
             note = (
-                f"{n_source} source and {n_target} target replicates — Yizhak et al.'s "
-                f"t-test is available."
+                f"{n_source} source and {n_target} target replicates — the t-test "
+                f"(Yizhak et al.) and limma (Valcárcel et al.) are available."
             )
         else:
             note = (
                 f"{n_source} source and {n_target} target replicate(s): too few for a "
-                f"t-test, so the direction map is cut on fold change. State that the "
-                f"published test was not applied when reporting this run."
+                f"t-test or limma, so the direction map is cut on fold change. State that "
+                f"the published test was not applied when reporting this run."
             )
         self.revert_replicate_note.setText(note)
 
@@ -4791,7 +4803,7 @@ class CmmMainWindow(QMainWindow):
         # A caller may drive this directly with one value per gene, so what is actually
         # runnable is decided from the matrices in hand rather than from the combo's state.
         significance = self.revert_significance_combo.currentData() or "fold_change"
-        if significance == "ttest" and (
+        if significance in _REPLICATE_TESTS and (
             source_matrix.shape[1] < 2 or target_matrix.shape[1] < 2
         ):
             significance = "fold_change"
@@ -4835,6 +4847,14 @@ class CmmMainWindow(QMainWindow):
                     p_adjust=p_adjust,
                     min_abs_log2fc=min_abs_log2fc,
                 )
+            elif significance == "limma":
+                genes = gene_directions_limma(
+                    source_log2,
+                    target_log2,
+                    p_value_cutoff=p_value_cutoff,
+                    p_adjust=p_adjust,
+                    min_abs_log2fc=min_abs_log2fc,
+                )
             else:
                 genes = gene_directions_by_fold_change(
                     source_log2,
@@ -4849,15 +4869,18 @@ class CmmMainWindow(QMainWindow):
                 worker_model, gene_dirs, reference=reference
             )
             if top_changed is not None:
-                # With a t-test run, the smallest gene P value is the closer analogue of the
-                # paper's gene-level test than |log2FC|; without one there are no P values.
+                # With a t-test or limma run, the smallest gene P value is the closer analogue
+                # of the papers' gene-level test than |log2FC|; without one there are no P
+                # values.
                 direction = restrict_to_top_changed(
                     worker_model,
                     direction,
                     genes["log2_fold_change"].to_dict(),
                     top_changed,
                     gene_p_values=(
-                        genes["p_value"].to_dict() if significance == "ttest" else None
+                        genes["p_value"].to_dict()
+                        if significance in _REPLICATE_TESTS
+                        else None
                     ),
                 )
             if not direction.nonsteady():
@@ -4950,9 +4973,13 @@ class CmmMainWindow(QMainWindow):
                 "reference_seed": 0,
                 "expression_scale": scale,
                 "significance": significance,
-                "p_value_cutoff": p_value_cutoff if significance == "ttest" else None,
-                "p_adjust": p_adjust if significance == "ttest" else None,
-                "min_abs_log2fc": min_abs_log2fc if significance == "ttest" else None,
+                "p_value_cutoff": p_value_cutoff
+                if significance in _REPLICATE_TESTS
+                else None,
+                "p_adjust": p_adjust if significance in _REPLICATE_TESTS else None,
+                "min_abs_log2fc": min_abs_log2fc
+                if significance in _REPLICATE_TESTS
+                else None,
                 "fold_change_threshold": fold_change
                 if significance == "fold_change"
                 else None,
@@ -4965,6 +4992,8 @@ class CmmMainWindow(QMainWindow):
                 "source_replicates": int(source_matrix.shape[1]),
                 "target_replicates": int(target_matrix.shape[1]),
                 "n_changed_reactions": len(direction.nonsteady()),
+                # R and limma versions, so a limma run's direction map can be reproduced.
+                "limma": genes.attrs.get("limma") if significance == "limma" else None,
             },
         }
         self.revert_export_btn.setEnabled(True)
@@ -5034,13 +5063,18 @@ class CmmMainWindow(QMainWindow):
         # The direction map is the run's largest hidden assumption — the same model and
         # method rank differently under a t-test and a fold-change cut — so how it was built
         # is stated with the result rather than left in the controls.
-        if significance == "ttest":
+        if significance in _REPLICATE_TESTS:
+            name = (
+                "Student's t-test"
+                if significance == "ttest"
+                else "limma moderated t-test"
+            )
             adjusted = " (FDR-adjusted)" if p_adjust == "fdr_bh" else ""
             size = (
                 f" and |log2FC| &ge; {min_abs_log2fc:g}" if min_abs_log2fc > 0 else ""
             )
             test = (
-                f"Student's t-test at P{adjusted} &lt; {p_value_cutoff:g}{size} over "
+                f"{name} at P{adjusted} &lt; {p_value_cutoff:g}{size} over "
                 f"{source_matrix.shape[1]}v{target_matrix.shape[1]} replicates"
             )
         else:

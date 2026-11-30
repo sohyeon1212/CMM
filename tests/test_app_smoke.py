@@ -447,12 +447,86 @@ def test_revert_ttest_offered_only_with_replicates(app, tmp_path):
     assert combo.currentData() == "ttest"
     assert window.revert_p_value_spin.isEnabled()
     assert not window.revert_fold_change_spin.isEnabled()
-    assert "t-test is available" in window.revert_replicate_note.text()
+    assert "limma" in window.revert_replicate_note.text()
+    assert "are available" in window.revert_replicate_note.text()
 
     # A fold-change run the user chose while the t-test was available survives a reload.
     combo.setCurrentIndex(combo.findData("fold_change"))
     window._update_revert_run_state()
     assert combo.currentData() == "fold_change"
+
+
+def test_revert_limma_offered_only_with_replicates(app, tmp_path):
+    window = CmmMainWindow(build_demo_model())
+    combo = window.revert_significance_combo
+    limma = combo.findData("limma")
+    assert limma >= 0
+    assert combo.model().item(limma).isEnabled() is False
+
+    triplicate = _write_replicates(
+        tmp_path / "three.csv", SOURCE_EXPRESSION, [-0.05, 0.0, 0.05]
+    )
+    window._revert_source_expression = _read_expression_matrix(str(triplicate))
+    window._revert_target_expression = _read_expression_matrix(str(triplicate))
+    window._update_revert_run_state()
+    assert combo.model().item(limma).isEnabled() is True
+    combo.setCurrentIndex(limma)
+    # limma cuts on a P value like the t-test, so the same controls apply.
+    assert window.revert_p_value_spin.isEnabled()
+    assert window.revert_p_adjust_combo.isEnabled()
+    assert window.revert_min_fc_spin.isEnabled()
+    assert not window.revert_fold_change_spin.isEnabled()
+
+    # Single-column files force fold change; replicates arriving restore limma, not the
+    # t-test, because limma is what the user had picked.
+    single = _write_replicates(tmp_path / "one.csv", SOURCE_EXPRESSION, [0.0])
+    window._revert_source_expression = _read_expression_matrix(str(single))
+    window._revert_target_expression = _read_expression_matrix(str(single))
+    window._update_revert_run_state()
+    assert combo.model().item(limma).isEnabled() is False
+    assert combo.currentData() == "fold_change"
+    window._revert_source_expression = _read_expression_matrix(str(triplicate))
+    window._revert_target_expression = _read_expression_matrix(str(triplicate))
+    window._update_revert_run_state()
+    assert combo.currentData() == "limma"
+
+
+def _limma_available() -> bool:
+    from cmm.omics.differential import LimmaUnavailableError, limma_status
+
+    try:
+        limma_status()
+    except LimmaUnavailableError:
+        return False
+    return True
+
+
+@pytest.mark.requires_miqp
+@pytest.mark.requires_limma
+@pytest.mark.skipif(
+    not _limma_available(), reason="Rscript with Bioconductor limma is not installed"
+)
+def test_revert_tab_runs_replicates_through_limma(app, tmp_path):
+    window = CmmMainWindow(build_demo_model())
+    source = _write_replicates(
+        tmp_path / "source.csv", SOURCE_EXPRESSION, [-0.02, 0.0, 0.03]
+    )
+    target = _write_replicates(
+        tmp_path / "target.csv", TARGET_EXPRESSION, [-0.03, 0.0, 0.02]
+    )
+    window._revert_source_expression = _read_expression_matrix(str(source))
+    window._revert_target_expression = _read_expression_matrix(str(target))
+    window._update_revert_run_state()
+    combo = window.revert_significance_combo
+    combo.setCurrentIndex(combo.findData("limma"))
+
+    window.run_loaded_revert()
+    summary = window.revert_summary.text()
+    assert "limma moderated t-test" in summary, summary
+    assert "3v3 replicates" in summary
+    settings = window._revert_last_run["settings"]
+    assert settings["significance"] == "limma"
+    assert settings["limma"]["limma"]
 
 
 @pytest.mark.requires_miqp
