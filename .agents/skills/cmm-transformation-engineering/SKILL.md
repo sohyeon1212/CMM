@@ -144,7 +144,10 @@ with limma's moderated t-test instead; when the user asks for limma, set
 `direction.significance="limma"`. It calls the Bioconductor package through `Rscript`, so R
 with `limma` must be installed (preflight `limma_available` stops the run otherwise — never
 fall back to the t-test). limma estimates its variance prior from every row it is given, so
-the expression rows are the tested population. Fall back to a fold-change cut only for
+the expression rows are the tested population. When the user gives a B-statistic filter (e.g.
+Valcárcel et al.'s Alzheimer's B > 4.25 with a 20% change), set `direction.min_b_statistic`
+(with `p_adjust="none"`) and `min_abs_log2fc` rather than translating it to a P cutoff.
+Fall back to a fold-change cut only for
 single-measurement data, and say that the published test was not applied.
 
 With `transcript_separator` set, transcript rows of one gene that carry identical values (a

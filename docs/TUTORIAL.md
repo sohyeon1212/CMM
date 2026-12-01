@@ -348,7 +348,10 @@ Ranks gene/reaction knockouts that move a **source** (e.g. disease) state toward
    split three ways — and `limma` applies the moderated t-test Valcárcel et al. (2019) used
    for rMTA (Bioconductor limma through `Rscript`, so R with limma must be installed; load the
    whole measured gene set, since limma estimates its variance prior from every row). Both
-   honour **P-value adjustment** (raw or Benjamini-Hochberg). With fewer replicates, both are
+   honour **P-value adjustment** (raw or Benjamini-Hochberg). For limma, **limma criterion**
+   can switch from the P value to limma's **B statistic**: a gene counts when B is above
+   **Minimum B** (Valcárcel et al.'s Alzheimer's filter is 4.25, with Minimum |log2FC| 0.263);
+   the P cutoff and adjustment are then greyed out. With fewer replicates, both are
    disabled and the tab cuts on the **Fold-change threshold** instead; the note under the
    fields says which applies and why. Whichever ran also orders the **Top changed reactions**
    cut: smallest gene P value for the t-test and limma, largest |log2FC| for fold change.

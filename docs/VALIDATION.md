@@ -450,6 +450,8 @@ that intends to follow the paper must set both:
   outside that range. `p_adjust="fdr_bh"` provides their prostate-cancer FDR filter; it is
   monotone in P, so it alters a top-N set only when fewer genes pass than N.
   `min_abs_log2fc` adds their fold-change floor (20% on the AD data); it is off by default.
+  With limma, `min_b_statistic` replaces the P cut by limma's B statistic (`B > cutoff`), their
+  Alzheimer's filter (B > 4.25); tested against limma's own B values on a fixed matrix.
   The GUI's Revert tab exports each run to a new folder: `ranking.csv` (rTS with
   bTS/mTS/wTS, and `equivalent_targets`: the genes with the same knockout effect, or the fully
   coupled reactions, that each candidate was scored for),

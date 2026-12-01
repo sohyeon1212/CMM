@@ -1450,6 +1450,66 @@ def test_limma_accepts_the_p_value_options():
     assert config.direction.significance == "limma"
 
 
+def test_limma_b_statistic_criterion_config():
+    config = _config(
+        direction=DirectionConfig(
+            significance="limma", min_b_statistic=4.25, min_abs_log2fc=0.263
+        )
+    )
+    assert config.direction.min_b_statistic == 4.25
+    assert config.to_provenance()["min_b_statistic"] == 4.25
+    mapped = TransformationWorkflowConfig.from_mapping(
+        {
+            "model_path": "model.xml",
+            "source_expression_path": "source.csv",
+            "target_expression_path": "target.csv",
+            "imat_delta": 0.5,
+            "direction": {"significance": "limma", "min_b_statistic": 4.25},
+        }
+    )
+    assert mapped.direction.min_b_statistic == 4.25
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (
+            {"significance": "ttest", "min_b_statistic": 4.25},
+            "significance='limma' only",
+        ),
+        (
+            {"significance": "limma", "min_b_statistic": 4.25, "p_adjust": "fdr_bh"},
+            "p_adjust='none'",
+        ),
+        ({"significance": "limma", "min_b_statistic": float("inf")}, "finite"),
+    ],
+)
+def test_limma_b_statistic_criterion_is_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        _config(direction=DirectionConfig(**kwargs))
+
+
+def test_workflow_passes_the_b_criterion_to_limma(monkeypatch):
+    from cmm.omics import differential
+
+    seen = {}
+
+    def fake_limma(source, target, **kwargs):
+        seen.update(kwargs)
+        frame = differential.gene_directions_from_replicates(source, target)
+        frame.attrs["limma"] = {"criterion": "B"}
+        return frame
+
+    monkeypatch.setattr(differential, "gene_directions_limma", fake_limma)
+    source = pd.DataFrame(np.full((2, 3), 8.0) + [0.0, 0.1, -0.1], index=["a", "b"])
+    _gene_directions(
+        source,
+        source + 1.0,
+        DirectionConfig(significance="limma", min_b_statistic=4.25),
+    )
+    assert seen["min_b_statistic"] == 4.25 and seen["p_adjust"] == "none"
+
+
 def test_unknown_significance_test_is_refused():
     with pytest.raises(ValueError, match="significance must be"):
         _config(direction=DirectionConfig(significance="wilcoxon"))  # type: ignore[arg-type]

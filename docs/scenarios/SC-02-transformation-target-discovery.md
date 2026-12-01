@@ -158,7 +158,9 @@ gene-level value repeated per transcript is not counted as several tests.
 The changed set is then cut to the most differentially expressed reactions. Yizhak et al. keep
 the top 100–200 after a raw P < 0.05 t-test. Valcárcel et al. instead tune the P, FDR or B
 filter per data set "to obtain around 100–200 altered reactions". The target is the count, not
-a particular filter. `p_adjust="fdr_bh"` gives their FDR filter. Because it is monotone in P,
+a particular filter. `p_adjust="fdr_bh"` gives their FDR filter; with limma,
+`min_b_statistic` gives their B-statistic filter (Alzheimer's: B > 4.25 with
+`min_abs_log2fc=0.263`). Because FDR adjustment is monotone in P,
 it changes a top-N set only when fewer genes pass than N. With many replicates, also set
 `min_abs_log2fc` (Valcárcel et al.'s 20% is 0.263), or the P-ranked set fills with changes too
 small to matter.

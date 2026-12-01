@@ -3228,12 +3228,39 @@ class CmmMainWindow(QMainWindow):
             "so it changes the result only when fewer genes pass than the 'top changed "
             "reactions' cut would keep."
         )
+        self.revert_limma_criterion_combo = QComboBox()
+        self.revert_limma_criterion_combo.addItem("P value", "p_value")
+        self.revert_limma_criterion_combo.addItem(
+            "B statistic (log-odds)", "b_statistic"
+        )
+        self.revert_limma_criterion_combo.setToolTip(
+            "Which limma statistic decides that a gene changed.\n"
+            "P value: the P cutoff and P-value adjustment above (Valcárcel et al.'s prostate "
+            "cancer filter is FDR < 0.05).\n"
+            "B statistic: limma's log-odds that the gene is differentially expressed; a gene "
+            "counts when B is above the minimum below. Valcárcel et al.'s Alzheimer's filter is "
+            "B > 4.25 with a fold change of at least 20% (minimum |log2FC| 0.263)."
+        )
+        self.revert_b_spin = QDoubleSpinBox()
+        self.revert_b_spin.setDecimals(2)
+        self.revert_b_spin.setRange(-50.0, 200.0)
+        self.revert_b_spin.setSingleStep(0.25)
+        self.revert_b_spin.setValue(4.25)
+        self.revert_b_spin.setToolTip(
+            "With the B criterion, a gene counts as changed when limma's B statistic is above "
+            "this value (strictly). B = 0 is even odds; 4.25 is odds of about 70 to 1."
+        )
         self.revert_significance_combo.currentIndexChanged.connect(
             self._on_revert_significance_changed
         )
+        self.revert_limma_criterion_combo.currentIndexChanged.connect(
+            self._update_revert_direction_controls
+        )
         direction_form.addRow("Significance test:", self.revert_significance_combo)
+        direction_form.addRow("limma criterion:", self.revert_limma_criterion_combo)
         direction_form.addRow("P cutoff:", self.revert_p_value_spin)
         direction_form.addRow("P-value adjustment:", self.revert_p_adjust_combo)
+        direction_form.addRow("Minimum B:", self.revert_b_spin)
         self.revert_min_fc_spin = QDoubleSpinBox()
         self.revert_min_fc_spin.setDecimals(3)
         self.revert_min_fc_spin.setRange(0.0, 20.0)
@@ -4556,8 +4583,14 @@ class CmmMainWindow(QMainWindow):
         finally:
             self._revert_significance_syncing = False
         replicate_test = combo.currentData() in _REPLICATE_TESTS
-        self.revert_p_value_spin.setEnabled(replicate_test)
-        self.revert_p_adjust_combo.setEnabled(replicate_test)
+        limma = combo.currentData() == "limma"
+        b_criterion = (
+            limma and self.revert_limma_criterion_combo.currentData() == "b_statistic"
+        )
+        self.revert_limma_criterion_combo.setEnabled(limma)
+        self.revert_b_spin.setEnabled(b_criterion)
+        self.revert_p_value_spin.setEnabled(replicate_test and not b_criterion)
+        self.revert_p_adjust_combo.setEnabled(replicate_test and not b_criterion)
         self.revert_min_fc_spin.setEnabled(replicate_test)
         self.revert_fold_change_spin.setEnabled(not replicate_test)
 
@@ -4798,6 +4831,8 @@ class CmmMainWindow(QMainWindow):
         imat_epsilon = self.revert_imat_epsilon_spin.value()
         fold_change = self.revert_fold_change_spin.value()
         p_value_cutoff = self.revert_p_value_spin.value()
+        b_criterion = self.revert_limma_criterion_combo.currentData() == "b_statistic"
+        min_b_statistic = self.revert_b_spin.value()
         source_matrix = _as_expression_matrix(source_expression)
         target_matrix = _as_expression_matrix(target_expression)
         # A caller may drive this directly with one value per gene, so what is actually
@@ -4852,8 +4887,9 @@ class CmmMainWindow(QMainWindow):
                     source_log2,
                     target_log2,
                     p_value_cutoff=p_value_cutoff,
-                    p_adjust=p_adjust,
+                    p_adjust="none" if b_criterion else p_adjust,
                     min_abs_log2fc=min_abs_log2fc,
+                    min_b_statistic=min_b_statistic if b_criterion else None,
                 )
             else:
                 genes = gene_directions_by_fold_change(
@@ -4975,8 +5011,15 @@ class CmmMainWindow(QMainWindow):
                 "significance": significance,
                 "p_value_cutoff": p_value_cutoff
                 if significance in _REPLICATE_TESTS
+                and not (significance == "limma" and b_criterion)
                 else None,
-                "p_adjust": p_adjust if significance in _REPLICATE_TESTS else None,
+                "p_adjust": p_adjust
+                if significance in _REPLICATE_TESTS
+                and not (significance == "limma" and b_criterion)
+                else None,
+                "min_b_statistic": min_b_statistic
+                if significance == "limma" and b_criterion
+                else None,
                 "min_abs_log2fc": min_abs_log2fc
                 if significance in _REPLICATE_TESTS
                 else None,
@@ -5073,8 +5116,13 @@ class CmmMainWindow(QMainWindow):
             size = (
                 f" and |log2FC| &ge; {min_abs_log2fc:g}" if min_abs_log2fc > 0 else ""
             )
+            cut = (
+                f"B &gt; {min_b_statistic:g}"
+                if significance == "limma" and b_criterion
+                else f"P{adjusted} &lt; {p_value_cutoff:g}"
+            )
             test = (
-                f"{name} at P{adjusted} &lt; {p_value_cutoff:g}{size} over "
+                f"{name} at {cut}{size} over "
                 f"{source_matrix.shape[1]}v{target_matrix.shape[1]} replicates"
             )
         else:

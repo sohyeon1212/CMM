@@ -855,6 +855,16 @@ def _compose(
                     "setting": "P-value adjustment",
                     "value": direction.get("p_adjust") or "none",
                 },
+                *(
+                    [
+                        {
+                            "setting": "gene criterion",
+                            "value": f"limma B > {direction['min_b_statistic']}",
+                        }
+                    ]
+                    if direction.get("min_b_statistic") is not None
+                    else []
+                ),
                 {
                     "setting": "minimum |log2 fold change|",
                     "value": direction.get("min_abs_log2fc", 0.0),

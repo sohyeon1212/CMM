@@ -280,6 +280,7 @@ def gene_directions_limma(
     p_value_cutoff: float = 0.05,
     p_adjust: Literal["none", "fdr_bh"] = "none",
     min_abs_log2fc: float = 0.0,
+    min_b_statistic: float | None = None,
     rscript: str = "Rscript",
 ) -> "pd.DataFrame":
     """Discretize replicate expression by limma's moderated t-test (Valcárcel et al. 2019).
@@ -299,6 +300,12 @@ def gene_directions_limma(
 
     Both frames are indexed by gene with one column per replicate, already on the log2 scale.
     ``p_adjust`` and ``min_abs_log2fc`` behave as in :func:`gene_directions_from_replicates`.
+
+    ``min_b_statistic`` switches the criterion from P to limma's B statistic (the log-odds that
+    the gene is differentially expressed): a gene counts as changed when ``B > min_b_statistic``,
+    and ``p_value_cutoff`` is then not used. Valcárcel et al. select their Alzheimer's genes this
+    way (B > 4.25 with a 20% fold change). It cannot be combined with ``p_adjust="fdr_bh"``,
+    so one run has one criterion. ``min_abs_log2fc`` applies to either criterion.
     The returned frame has the same columns as that function plus limma's ``B`` statistic and
     moderated degrees of freedom; ``frame.attrs["limma"]`` records the R and limma versions.
     """
@@ -317,6 +324,14 @@ def gene_directions_limma(
         raise ValueError("p_value_cutoff must be in (0, 1]")
     if p_adjust not in ("none", "fdr_bh"):
         raise ValueError("p_adjust must be 'none' or 'fdr_bh'")
+    if min_b_statistic is not None:
+        if not np.isfinite(min_b_statistic):
+            raise ValueError("min_b_statistic must be a finite number")
+        if p_adjust != "none":
+            raise ValueError(
+                "min_b_statistic replaces the P criterion; it cannot be combined with "
+                "p_adjust='fdr_bh'"
+            )
     shared = source.index.intersection(target.index)
     if not len(shared):
         raise ValueError(
@@ -388,7 +403,10 @@ def gene_directions_limma(
         },
         index=shared,
     )
-    if p_adjust == "fdr_bh":
+    b_statistic = result["B"].to_numpy()
+    if min_b_statistic is not None:
+        frame["significant"] = b_statistic > min_b_statistic
+    elif p_adjust == "fdr_bh":
         frame["p_adjusted"] = result["p_adjusted_bh"].to_numpy()
         frame["significant"] = frame["p_adjusted"] < p_value_cutoff
     else:
@@ -398,7 +416,7 @@ def gene_directions_limma(
     frame["direction"] = np.where(
         ~frame["significant"], 0, np.where(frame["log2_fold_change"] > 0, 1, -1)
     ).astype(int)
-    frame["B"] = result["B"].to_numpy()
+    frame["B"] = b_statistic
     frame["df_total"] = result["df_total"].to_numpy()
     frame.attrs["limma"] = {
         "limma": versions.get("limma", status["limma"]),
@@ -408,6 +426,8 @@ def gene_directions_limma(
         "df_prior": _finite_or_text(float(result["df_prior"].iloc[0])),
         "s2_prior": float(result["s2_prior"].iloc[0]),
         "n_genes_tested": int(len(frame)),
+        "criterion": "B" if min_b_statistic is not None else "P",
+        "min_b_statistic": min_b_statistic,
     }
     return frame
 

@@ -469,6 +469,31 @@ def test_limma_minimum_fold_change_and_raw_cutoff():
     assert frame["direction"].to_dict()["g2"] == 0  # |log2FC| 1.5 < 1.6
 
 
+@requires_limma
+def test_limma_b_statistic_criterion_replaces_the_p_cut():
+    from cmm.omics.differential import gene_directions_limma
+
+    source, target = _golden_matrix()
+    # g1 has B 14.08 and g2 8.82 (limma 3.58.1). A P cutoff no gene meets shows that the B
+    # criterion, not P, decides: g1 passes B > 14, g2 does not; B > 8 keeps both.
+    strict = gene_directions_limma(
+        source, target, min_b_statistic=14.0, p_value_cutoff=1e-30
+    )
+    assert strict["direction"].to_dict()["g1"] == 1
+    assert strict["direction"].to_dict()["g2"] == 0
+    assert strict["direction"].abs().sum() == 1
+    assert strict.attrs["limma"]["criterion"] == "B"
+    assert strict.attrs["limma"]["min_b_statistic"] == 14.0
+    loose = gene_directions_limma(source, target, min_b_statistic=8.0)
+    assert loose.loc["g2", "direction"] == -1
+    # the fold-change floor still applies under the B criterion
+    sized = gene_directions_limma(
+        source, target, min_b_statistic=8.0, min_abs_log2fc=1.6
+    )
+    assert sized.loc["g2", "direction"] == 0 and sized.loc["g1", "direction"] == 1
+    assert gene_directions_limma(source, target).attrs["limma"]["criterion"] == "P"
+
+
 def test_limma_validates_inputs_before_calling_r():
     import numpy as np
     import pandas as pd
@@ -483,6 +508,10 @@ def test_limma_validates_inputs_before_calling_r():
         gene_directions_limma(three, three.set_axis(["x", "y"]))
     with pytest.raises(ValueError, match="p_adjust"):
         gene_directions_limma(three, three, p_adjust="holm")
+    with pytest.raises(ValueError, match="cannot be combined"):
+        gene_directions_limma(three, three, min_b_statistic=4.25, p_adjust="fdr_bh")
+    with pytest.raises(ValueError, match="finite"):
+        gene_directions_limma(three, three, min_b_statistic=float("nan"))
     gap = three.copy()
     gap.iloc[0, 0] = np.nan
     with pytest.raises(ValueError, match="missing values"):

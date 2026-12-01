@@ -8,6 +8,14 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **limma can select genes by its B statistic.** `DirectionConfig(min_b_statistic=...)` (and
+  `gene_directions_limma(min_b_statistic=...)`) counts a gene as changed when limma's B
+  statistic exceeds the cutoff, replacing the P cut; `min_abs_log2fc` still applies, and
+  `p_adjust` must stay `"none"`. This is Valcárcel et al.'s Alzheimer's filter (B > 4.25 with
+  a 20% change). The run summary records `min_b_statistic` and `limma.criterion`, the report
+  names the criterion, and the GUI's Revert tab offers it as **limma criterion → B statistic**
+  with a **Minimum B** field.
+
 - **SC-02 can select changed genes with limma.** `DirectionConfig(significance="limma")` runs
   Bioconductor limma's moderated t-test (`lmFit`, `eBayes`, `topTable`, BH) through `Rscript`,
   the test Valcárcel et al. (2019) used for every rMTA data set; `p_adjust`, `min_abs_log2fc`

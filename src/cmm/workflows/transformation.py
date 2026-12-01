@@ -152,6 +152,12 @@ class DirectionConfig:
     #: Yizhak et al.'s test alone; Valcárcel et al. pair theirs with a 20% change (0.263).
     #: Worth setting with many replicates, where tiny changes reach significance.
     min_abs_log2fc: float = 0.0
+    #: limma only: choose genes by limma's B statistic (log-odds of differential expression)
+    #: instead of P. ``None`` keeps the P criterion. Set, a gene counts as changed when
+    #: ``B > min_b_statistic`` (with ``min_abs_log2fc`` still applied); ``p_value_cutoff`` is
+    #: then unused and ``p_adjust`` must be ``"none"``. Valcárcel et al.'s Alzheimer's filter is
+    #: ``min_b_statistic=4.25`` with ``min_abs_log2fc=0.263`` (a 20% change).
+    min_b_statistic: float | None = None
     top_n_changed: int | None = 200
     ranking: ChangedRanking = "p_value"
 
@@ -171,6 +177,21 @@ class DirectionConfig:
                 "min_abs_log2fc applies to significance='ttest' or 'limma'; a fold-change run "
                 "already cuts on up_threshold/down_threshold"
             )
+        if self.min_b_statistic is not None:
+            if self.significance != "limma":
+                raise ValueError(
+                    "min_b_statistic applies to significance='limma' only; the B statistic "
+                    "is limma's"
+                )
+            if isinstance(self.min_b_statistic, bool) or not math.isfinite(
+                float(self.min_b_statistic)
+            ):
+                raise ValueError("min_b_statistic must be a finite number")
+            if self.p_adjust != "none":
+                raise ValueError(
+                    "min_b_statistic replaces the P criterion; set p_adjust='none' "
+                    "(p_value_cutoff is not used)"
+                )
         if self.up_threshold < 0 or self.down_threshold < 0:
             raise ValueError("fold-change thresholds must be non-negative")
         if self.top_n_changed is not None and self.top_n_changed < 1:
@@ -440,6 +461,7 @@ class TransformationWorkflowConfig:
             "p_value_cutoff": self.direction.p_value_cutoff,
             "p_adjust": self.direction.p_adjust,
             "min_abs_log2fc": self.direction.min_abs_log2fc,
+            "min_b_statistic": self.direction.min_b_statistic,
             "up_threshold": self.direction.up_threshold,
             "down_threshold": self.direction.down_threshold,
             "top_n_changed": self.direction.top_n_changed,
@@ -873,6 +895,7 @@ def _gene_directions(
                 p_value_cutoff=config.p_value_cutoff,
                 p_adjust=config.p_adjust,
                 min_abs_log2fc=config.min_abs_log2fc,
+                min_b_statistic=config.min_b_statistic,
             )
         else:
             tested = gene_directions_by_fold_change(
@@ -1137,12 +1160,14 @@ def run_transformation_target_discovery(
             low <= n_changed <= high,
             n_changed,
             f"Yizhak et al. and Valcárcel et al. use {low}-{high} changed reactions; outside "
-            "that range, adjust p_value_cutoff, p_adjust or top_n_changed and say so",
+            "that range, adjust p_value_cutoff, p_adjust, min_b_statistic or top_n_changed "
+            "and say so",
         )
         direction_summary = {
             "significance": config.direction.significance,
             "p_adjust": config.direction.p_adjust,
             "min_abs_log2fc": config.direction.min_abs_log2fc,
+            "min_b_statistic": config.direction.min_b_statistic,
             "n_genes_compared": int(len(genes)),
             "n_genes_significant": int(genes["significant"].sum()),
             # Duplicate transcript rows are tested once; these say how many tests ran.

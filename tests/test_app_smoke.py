@@ -491,6 +491,35 @@ def test_revert_limma_offered_only_with_replicates(app, tmp_path):
     assert combo.currentData() == "limma"
 
 
+def test_revert_limma_b_statistic_criterion_controls(app, tmp_path):
+    window = CmmMainWindow(build_demo_model())
+    combo = window.revert_significance_combo
+    criterion = window.revert_limma_criterion_combo
+    triplicate = _write_replicates(
+        tmp_path / "three.csv", SOURCE_EXPRESSION, [-0.05, 0.0, 0.05]
+    )
+    window._revert_source_expression = _read_expression_matrix(str(triplicate))
+    window._revert_target_expression = _read_expression_matrix(str(triplicate))
+    window._update_revert_run_state()
+
+    # The criterion belongs to limma: it is off for the t-test.
+    combo.setCurrentIndex(combo.findData("ttest"))
+    assert not criterion.isEnabled() and not window.revert_b_spin.isEnabled()
+    combo.setCurrentIndex(combo.findData("limma"))
+    assert criterion.isEnabled()
+    assert criterion.currentData() == "p_value"
+    assert not window.revert_b_spin.isEnabled()
+    assert window.revert_p_value_spin.isEnabled()
+
+    # B replaces the P cut; the fold-change floor still applies.
+    criterion.setCurrentIndex(criterion.findData("b_statistic"))
+    assert window.revert_b_spin.isEnabled()
+    assert window.revert_b_spin.value() == 4.25
+    assert not window.revert_p_value_spin.isEnabled()
+    assert not window.revert_p_adjust_combo.isEnabled()
+    assert window.revert_min_fc_spin.isEnabled()
+
+
 def _limma_available() -> bool:
     from cmm.omics.differential import LimmaUnavailableError, limma_status
 

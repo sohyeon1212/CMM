@@ -137,7 +137,7 @@ candidate whose MIQP stops there is scored on its best solution, written with
 `ranking_provenance.n_work_limited`, and called out in the report. Other backends ignore it.
 
 `DirectionConfig(significance="ttest"|"limma"|"fold_change", p_value_cutoff=0.05, up_threshold=1.0,
-down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, top_n_changed=200,
+down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, min_b_statistic=None, top_n_changed=200,
 ranking="p_value")`;
 `CandidateConfig(exclude_blocked=True, exclude_essential=True, essential_growth_fraction=0.20,
 collapse_coupled_sets=None, explicit=None)`;
@@ -178,6 +178,11 @@ the external MOMA baseline is an opt-in cross-check.
   `eBayes`, `topTable`, BH) through `Rscript`; `p_adjust`, `min_abs_log2fc` and P ranking apply
   as for the t-test. Preflight `limma_available` stops the run when R or limma is missing, and
   `direction_construction.limma` records the limma and R versions and the variance prior.
+  `min_b_statistic` (limma only) switches the gene criterion from P to limma's B statistic:
+  a gene counts when `B > min_b_statistic`, `p_value_cutoff` is unused and `p_adjust` must be
+  `"none"`; `min_abs_log2fc` still applies. Valcárcel et al.'s Alzheimer's filter is
+  `min_b_statistic=4.25, min_abs_log2fc=0.263`. `direction_construction.min_b_statistic` and
+  `limma.criterion` record which criterion ran.
   With `transcript_separator` set, identical transcript rows are tested once for every test
   (`n_rows_tested`, `n_rows_merged_as_duplicate_transcripts`; `tested_as` column in
   `03_direction/gene_differential_expression.csv`).
@@ -767,7 +772,8 @@ differential_expression(model, source, target, *, reference=None, up_threshold=1
 gene_directions_from_replicates(source, target, *, p_value_cutoff=0.05,
                                 p_adjust="none", min_abs_log2fc=0.0)  # -> evidence frame
 gene_directions_limma(source, target, *, p_value_cutoff=0.05, p_adjust="none",
-                      min_abs_log2fc=0.0, rscript="Rscript")  # -> evidence frame + B, df_total
+                      min_abs_log2fc=0.0, min_b_statistic=None,
+                      rscript="Rscript")  # -> evidence frame + B, df_total
 limma_status(rscript="Rscript")  # -> {"limma", "R", "rscript"}; raises LimmaUnavailableError
 describe_expression_columns(frame)  # -> ExpressionColumns: .samples, .dropped,
                                     #    .identifier_like, .warnings()
