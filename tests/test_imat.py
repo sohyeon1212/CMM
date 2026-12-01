@@ -172,7 +172,9 @@ def test_pattern_bounds_keep_the_solved_direction(branched_model):
 # --- v_ref from the pattern's space -------------------------------------------------
 
 
-def test_reference_state_is_the_mean_of_samples_inside_the_pattern(branched_model):
+def test_reference_state_is_the_mean_of_samples_inside_the_context_model(
+    branched_model,
+):
     bounds = {r.id: r.bounds for r in branched_model.reactions}
     first = imat_reference_state(branched_model, STATES, n_samples=200, thinning=10)
     second = imat_reference_state(branched_model, STATES, n_samples=200, thinning=10)
@@ -181,9 +183,15 @@ def test_reference_state_is_the_mean_of_samples_inside_the_pattern(branched_mode
     assert {r.id: r.bounds for r in branched_model.reactions} == bounds
     samples = first.samples
     assert samples is not None and len(samples) == 200 == first.n_samples
-    # Every sample honours the pattern: R3/R5 off, the high reactions at least epsilon.
-    assert (samples[["R3", "R5"]].abs() <= 1e-9).all().all()
-    assert (samples[["R1", "R2", "BIOMASS"]] >= 1.0 - 1e-6).all().all()
+    # The context model is the iMAT solution's nonzero set (COBRA's iMAT output): every
+    # reaction at zero flux in the solution is removed and stays at zero in every sample.
+    zero = {r for r, v in first.imat.fluxes.items() if abs(v) < 1e-8}
+    assert first.outside_context == frozenset(zero) >= {"R3", "R5"}
+    assert (samples[sorted(zero)].abs() <= 1e-9).all().all()
+    # Reactions kept in the context model keep the model's bounds while sampling; a high
+    # reaction is not held at |v| >= epsilon (only removed reactions get bounds).
+    assert set(first.bounds) == zero
+    assert all(bounds == (0.0, 0.0) for bounds in first.bounds.values())
     means = samples.mean(axis=0)
     assert first.fluxes == pytest.approx({k: float(v) for k, v in means.items()})
     # A mean of steady states is a steady state.
@@ -195,7 +203,9 @@ def test_reference_state_is_the_mean_of_samples_inside_the_pattern(branched_mode
     state = first.to_flux_state()
     assert state.provenance == "sampling_mean"
     parameters = first.metadata["parameters"]
-    assert parameters["sampled_space"] == "imat_activity_pattern"
+    assert parameters["sampled_space"] == "imat_context_model"
+    assert parameters["context_flux_tolerance"] == 1e-8
+    assert parameters["n_reactions_outside_context"] == len(zero)
     assert parameters["imat"]["objective_value"] == pytest.approx(5.0)
     assert first.metadata["seed"] == 0
     frame = first.to_frame()
@@ -210,6 +220,36 @@ def test_reference_state_is_the_mean_of_samples_inside_the_pattern(branched_mode
     ]
     r3 = frame.set_index("reaction_id").loc["R3"]
     assert (r3["pattern_lower_bound"], r3["pattern_upper_bound"]) == (0.0, 0.0)
+    assert pd.isna(frame.set_index("reaction_id").loc["R1", "pattern_lower_bound"])
+
+
+def test_a_moderate_reaction_unused_by_the_imat_solution_leaves_the_context(
+    branched_model,
+):
+    from cobra import Reaction
+
+    # A gene-less drain on D (moderate). D is made only by the low reaction R3, which the
+    # optimal solution switches off, so LEAK carries no flux in the solution either. Under the
+    # old pattern-only space it stayed free; the context model removes it.
+    leak = Reaction("LEAK", lower_bound=0.0, upper_bound=1000.0)
+    leak.add_metabolites({branched_model.metabolites.D_c: -1})
+    branched_model.add_reactions([leak])
+    state = imat_reference_state(branched_model, STATES, n_samples=50, thinning=5)
+    assert state.imat.reaction_states.get("LEAK", 0) == 0  # moderate
+    assert abs(state.imat.fluxes["LEAK"]) < 1e-8
+    assert "LEAK" in state.outside_context
+    assert (state.samples["LEAK"].abs() <= 1e-9).all()
+
+
+def test_drop_outside_context_unlabels_unreachable_changes():
+    from cmm.omics import DirectionMap, drop_outside_context
+
+    direction = DirectionMap({"R1": 1, "R2": -1, "R3": 1, "R4": 0}, metadata={"x": 1})
+    dropped = drop_outside_context(direction, {"R3", "R4"})
+    assert dict(dropped.items()) == {"R1": 1, "R2": -1, "R3": 0, "R4": 0}
+    assert dropped.metadata["n_dropped_outside_context"] == 1
+    assert dropped.metadata["dropped_outside_context"] == ["R3"]
+    assert dropped.metadata["x"] == 1
 
 
 def test_no_imat_solution_means_no_reference_state(branched_model):

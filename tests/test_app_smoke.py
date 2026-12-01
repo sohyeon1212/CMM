@@ -1968,8 +1968,10 @@ def test_revert_results_show_rmta_components_and_the_epsilon_tab(app):
     assert table.item(0, 1).text() == "g2" and table.item(0, 3).text()
 
     eps = window.revert_epsilon_table
-    assert eps.rowCount() == 3  # one row per changed reaction of the demo
-    assert window.revert_results_tabs.tabText(1) == "ε per reaction (3)"
+    # One row per changed reaction. The demo labels R2 (down) and R3/R5 (up), but R3/R5 are
+    # off in the source context model, so their changes cannot be met and are dropped.
+    assert eps.rowCount() == 1
+    assert window.revert_results_tabs.tabText(1) == "ε per reaction (1)"
     assert "from 2000 samples" in window.revert_epsilon_label.text()
     assert float(eps.item(0, 2).data(Qt.DisplayRole)) >= 1e-3
 

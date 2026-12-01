@@ -604,6 +604,37 @@ def _reaction_change_strength(
     return strength
 
 
+def drop_outside_context(
+    direction: DirectionMap, outside: Iterable[str]
+) -> DirectionMap:
+    """Mark every changed reaction outside the source context model as unchanged.
+
+    A reaction removed from the context model carries no flux in the source state and cannot
+    be moved by a knockout, so a change requested on it can never be met. The authors' COBRA
+    rMTA tutorial drops these before scoring (``rxnFBS(rxnInactive) = 0``); none of the
+    changed reactions in Valcárcel et al.'s supplementary maps has a zero reference flux.
+    ``outside`` is :attr:`cmm.features.IMATReferenceState.outside_context`.
+    """
+
+    removed = {str(rid) for rid in outside}
+    values: dict[str, int] = {}
+    dropped: list[str] = []
+    for rid, d in direction.items():
+        if d != 0 and rid in removed:
+            dropped.append(rid)
+            values[rid] = 0
+        else:
+            values[rid] = d
+    return DirectionMap(
+        values,
+        metadata={
+            **dict(direction.metadata),
+            "n_dropped_outside_context": len(dropped),
+            "dropped_outside_context": sorted(dropped),
+        },
+    )
+
+
 def restrict_to_top_changed(
     model: Model,
     direction: DirectionMap,

@@ -17,9 +17,10 @@ other:
 
 **The reference state follows the papers.** The source expression is discretised by
 Valcárcel et al.'s rule (per-sample mean ± ``imat_delta`` SD, ``imat_beta`` consensus), iMAT
-finds one activity pattern consistent with it, and v_ref is the mean of
-``reference_samples`` OptGP samples from that pattern's space
-(:func:`cmm.features.revert_reference.imat_reference_state`). ``epsilon="per_reaction"``
+finds one solution consistent with it, and v_ref is the mean of ``reference_samples`` OptGP
+samples from that solution's context model — reactions at zero flux in it removed, as the
+authors' COBRA implementation does (:func:`cmm.features.revert_reference.imat_reference_state`);
+changed reactions outside the context model are dropped from the direction map. ``epsilon="per_reaction"``
 (the default) derives each changed reaction's threshold from the same samples
 (:mod:`cmm.features.revert_epsilon`). The remaining differences — the GPR pairing, COBRApy's
 fixed warm-up and a single sampling chain — are recorded in the run's provenance and stated in
@@ -976,6 +977,7 @@ def run_transformation_target_discovery(
     from cmm.features.revert import revert_targets
     from cmm.features.revert_epsilon import epsilons_from_samples
     from cmm.omics.differential import (
+        drop_outside_context,
         reaction_directions,
         restrict_to_top_changed,
     )
@@ -1136,6 +1138,12 @@ def run_transformation_target_discovery(
         gene_dirs = {gene: int(value) for gene, value in genes["direction"].items()}
         direction = reaction_directions(model, gene_dirs, reference=reference)
         n_labelled = len(direction.nonsteady())
+        # A change on a reaction outside the source context model can never be met (the
+        # authors' rxnFBS(rxnInactive) = 0); dropped before the top-N cut so it takes no slot.
+        direction = drop_outside_context(direction, imat_state.outside_context)
+        n_dropped_outside_context = len(
+            direction.metadata.get("dropped_outside_context", ())  # type: ignore[arg-type]
+        )
         if config.direction.top_n_changed is not None:
             direction = restrict_to_top_changed(
                 model,
@@ -1180,6 +1188,7 @@ def run_transformation_target_discovery(
             ),
             **({"limma": dict(genes.attrs["limma"])} if "limma" in genes.attrs else {}),
             "n_reactions_labelled": n_labelled,
+            "n_dropped_outside_context": n_dropped_outside_context,
             "n_reactions_changed": n_changed,
             "changed_set_in_published_range": low <= n_changed <= high,
             "ranking": config.direction.ranking,

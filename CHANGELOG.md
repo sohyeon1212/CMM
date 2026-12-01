@@ -296,6 +296,15 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Changed
 
+- **The MTA/rMTA reference state is sampled from the iMAT context model.**
+  `imat_reference_state` now removes every reaction with |v| < 1e-8 in the iMAT solution
+  (fixed at 0, whatever its expression class) and samples the rest at the model's bounds, as
+  the authors' COBRA implementation does; it no longer holds matched high reactions at
+  |v| >= epsilon while sampling. New `cmm.omics.drop_outside_context` sets changed reactions
+  outside the context model to unchanged; SC-02 and the GUI apply it before the top-N cut and
+  SC-02 records `n_dropped_outside_context`. Provenance `sampled_space` is now
+  `imat_context_model`. Changed sets and rankings differ from earlier runs. See ADR-0006.
+
 - **OptKnock/RobustKnock are bounded by a deterministic Gurobi work budget.** `optknock` and
   `robustknock` take `work_limit` (default `50000.0` work units, summed over every MILP of one
   search) — measured on iML1515 succinate (3 knockouts, 8 threads), a complete OptKnock

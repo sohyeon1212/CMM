@@ -107,7 +107,7 @@ part of result provenance.
 | Yield and media | Direct objective/bound calculations in COBRApy | `test_validation.py`, `test_production.py`, `test_media.py` |
 | FSEOF/FVSEOF | Enforced product levels, biomass optimization/FVA, regression and boundary filtering | `test_production.py`; scan-resolution sensitivity in `test_scientific_sensitivity.py` |
 | MTA/rMTA | Official COBRA Toolbox test topology, expected score signs, published Equation 9 | `test_revert.py`; alpha sensitivity in `test_scientific_sensitivity.py` |
-| iMAT reference state | Hand-computed rMTA discretisation; MILP objective equals the matched-label count; samples honour the pattern and their mean satisfies S·v = 0 | `test_imat.py` |
+| iMAT reference state | Hand-computed rMTA discretisation; MILP objective equals the matched-label count; samples stay inside the solution's context model (a moderate reaction unused by the solution is removed) and their mean satisfies S·v = 0 | `test_imat.py` |
 | OptKnock/RobustKnock | Distinct StrainDesign module types (`OPTKNOCK` and three-level `ROBUSTKNOCK`), explicit seed forwarding/provenance, plus post-solve max/min product evaluation | `test_strain_design.py` |
 | Flux response | Scanned optimum reproduces the known `e_coli_core` oxygen growth optimum; competing-branch model gives an exact −1 response gradient | `test_response.py` |
 | Flux sampling | Drawn samples satisfy `S · v = 0` and every model bound; identical seeds reproduce identical ensembles | `test_sampling.py` |
@@ -406,8 +406,9 @@ per sample, high above mean + δ·SD and low below mean − δ·SD of log2 expre
 genes, with β agreement across samples. `cmm.omics.imat` solves Shlomi et al.'s MILP through
 the MIT-licensed `imatpy` 0.3.0 public API, with ε = 1 and `threshold = 0` (the paper's v = 0).
 It reads the activity pattern from the solution with the solver tolerance.
-`cmm.features.imat_reference_state` fixes the matched reactions to that pattern and returns
-the mean of seeded OptGP samples. `test_imat.py` checks:
+`cmm.features.imat_reference_state` fixes every reaction with |v| < 1e-8 in that solution to 0
+(the solution's context model, as COBRA's `iMAT.m` returns it; ADR-0006) and returns the mean of
+seeded OptGP samples; `cmm.omics.drop_outside_context` drops changed reactions outside it. `test_imat.py` checks:
 
 - the discretisation against a hand-computed mean ± δ·SD and β consensus, and the effect of
   restricting the gene set;

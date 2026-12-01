@@ -17,8 +17,8 @@ one-sample form explicitly; it is the reading under which their description defi
 threshold per reaction, and it is stated here so the choice can be checked.
 
 The samples are those :func:`cmm.features.revert_reference.imat_reference_state` draws from
-the space consistent with one optimal iMAT activity pattern, the same space the papers
-sample, so v_ref and the thresholds come from one ensemble.
+one optimal iMAT solution's context model, the space the authors' implementation samples, so
+v_ref and the thresholds come from one ensemble.
 
 Because ``epsilon_i`` scales with ``1 / sqrt(n)``, the sample count is part of the method, not a
 precision knob; the default is the papers' 2,000.

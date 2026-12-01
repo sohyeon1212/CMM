@@ -15,7 +15,8 @@ not of the original decision.
 | [0002](0002-reference-state-and-epsilon.md) | *Superseded by 0005.* `v_ref` came from E-Flux2/LAD; ε had no default | — |
 | [0003](0003-full-coupling-not-partial.md) | Coupled sets come from the null space of S (full coupling), not the paper's partial coupling | O(*n*²) LPs become affordable |
 | [0004](0004-no-synthesized-recommendations.md) | The publication report presents each method separately and proposes no strain | a validated ranking across methods exists |
-| [0005](0005-imat-reference-and-per-reaction-epsilon.md) | `v_ref` is the mean of samples from one iMAT activity pattern (rMTA discretisation), and ε is derived per reaction from the same samples | a published reference implementation shows a different GPR pairing or sampling protocol |
+| [0005](0005-imat-reference-and-per-reaction-epsilon.md) | `v_ref` is the mean of samples from one iMAT solution (rMTA discretisation), and ε is derived per reaction from the same samples; *sampled space amended by 0006* | a published reference implementation shows a different GPR pairing or sampling protocol |
+| [0006](0006-imat-context-model-reference.md) | `v_ref` is sampled from the iMAT solution's context model (zero-flux reactions removed), and changed reactions outside it are dropped, as the authors' COBRA implementation does | a reference implementation or the papers specify a different space or a rule for choosing among iMAT optima |
 
 ## Writing a new one
 

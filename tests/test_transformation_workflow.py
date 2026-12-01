@@ -1261,7 +1261,12 @@ def test_preflight_lists_sample_columns_and_flags_identifier_columns(
             target_expression_path=target,
             perturbation="reaction",
             epsilon=0.01,
-            direction=DirectionConfig(top_n_changed=20, min_abs_log2fc=0.5),
+            # The injected id column inflates the source variance, so no gene passes P < 0.05;
+            # the fold-change floor alone then decides (R3/R5 are outside the source context
+            # model and dropped, R2 remains).
+            direction=DirectionConfig(
+                top_n_changed=20, min_abs_log2fc=0.5, p_value_cutoff=1.0
+            ),
             validation=TransformationValidationConfig(enabled=False),
         )
     )

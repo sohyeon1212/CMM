@@ -100,6 +100,7 @@ from cmm.omics.conditions import (
     read_expression_table,
 )
 from cmm.omics.differential import (
+    drop_outside_context,
     gene_directions_by_fold_change,
     gene_directions_from_replicates,
     gene_directions_limma,
@@ -3123,9 +3124,10 @@ class CmmMainWindow(QMainWindow):
         # --- stage 1: source reference state ----------------------------------------------
         vref_box, vref_form = self._stage_box(
             "Stage 1 — source flux state (v_ref)",
-            "As in the papers: source genes are classed high/moderate/low, iMAT finds an "
-            "activity pattern consistent with them, and v_ref is the mean of "
-            f"{PUBLISHED_REFERENCE_SAMPLES} flux samples from that pattern's space.",
+            "As in the papers: source genes are classed high/moderate/low, iMAT finds a "
+            "solution consistent with them, and v_ref is the mean of "
+            f"{PUBLISHED_REFERENCE_SAMPLES} flux samples from that solution's context model "
+            "(reactions it leaves at zero flux removed, as the authors' implementation does).",
         )
         self.revert_delta_spin = QDoubleSpinBox()
         self.revert_delta_spin.setDecimals(2)
@@ -3330,7 +3332,7 @@ class CmmMainWindow(QMainWindow):
             "per reaction: as in Yizhak et al. (2013), each changed reaction gets the change "
             f"that a one-sided t-test over {PUBLISHED_EPSILON_SAMPLES} sampled flux "
             "distributions calls significant (P < 0.05), with a minimum of 0.001. The samples "
-            "are the ones behind v_ref, drawn from the iMAT pattern's space.\n"
+            "are the ones behind v_ref, drawn from the iMAT context model.\n"
             "single value: the number below for every reaction, chosen rather than derived."
         )
         self.revert_epsilon_spin = QDoubleSpinBox()
@@ -4862,7 +4864,7 @@ class CmmMainWindow(QMainWindow):
 
         def _compute(worker_model):
             # The papers' v_ref: rMTA discretisation over the model's measured genes, one
-            # optimal iMAT pattern, and the mean of samples from that pattern's space.
+            # optimal iMAT solution, and the mean of samples from its context model.
             model_genes = {gene.id for gene in worker_model.genes}
             gene_states = discretize_expression(
                 source_log2,
@@ -4904,6 +4906,9 @@ class CmmMainWindow(QMainWindow):
             direction = reaction_directions(
                 worker_model, gene_dirs, reference=reference
             )
+            # Changes on reactions outside the source context model cannot be met; dropped as
+            # the authors' rMTA does (rxnFBS(rxnInactive) = 0), before the top-N cut.
+            direction = drop_outside_context(direction, imat_state.outside_context)
             if top_changed is not None:
                 # With a t-test or limma run, the smallest gene P value is the closer analogue
                 # of the papers' gene-level test than |log2FC|; without one there are no P

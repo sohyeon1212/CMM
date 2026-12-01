@@ -746,10 +746,12 @@ def _compose(
     parts.append(
         "<div class='note'><strong>How the reference state was built.</strong> As in "
         "Yizhak et al. (2013) and Valcárcel et al. (2019): source genes were classed high, "
-        "moderate or low by the rMTA rule, iMAT found one activity pattern consistent with "
-        f"those classes, and v_ref is the mean of {e(str(provenance.get('reference_samples')))} "
-        "flux distributions sampled from that pattern&rsquo;s space. iMAT places no objective "
-        "on growth. What still differs from the papers: "
+        "moderate or low by the rMTA rule, iMAT found one solution consistent with those "
+        f"classes, and v_ref is the mean of {e(str(provenance.get('reference_samples')))} "
+        "flux distributions sampled from that solution&rsquo;s context model (reactions it "
+        "leaves at zero flux removed, as the authors&rsquo; COBRA implementation does; changes "
+        "requested on them are dropped). iMAT places no objective on growth. What still "
+        "differs from the papers: "
         + "; ".join(e(str(item)) for item in deviations)
         + ".</div>"
     )

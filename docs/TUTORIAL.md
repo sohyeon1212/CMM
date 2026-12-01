@@ -358,8 +358,10 @@ Ranks gene/reaction knockouts that move a **source** (e.g. disease) state toward
 4. **Run Revert.** The table ranks targets by score (best row highlighted); the summary names
    the top normalization target and states the test, how many genes were called changed, and
    how many reactions were labelled. The source reference is the papers' iMAT-plus-sampling
-   state: source genes are classed by δ and β, iMAT finds one activity pattern, and v_ref is
-   the mean of 2,000 samples from that pattern's space (the same samples give per-reaction ε).
+   state: source genes are classed by δ and β, iMAT finds one solution, and v_ref is the mean
+   of 2,000 samples from that solution's context model — reactions it leaves at zero flux are
+   removed (the same samples give per-reaction ε, and changes requested on removed reactions
+   are dropped).
    Per-reaction desired directions come from the source→target expression change and GPR
    logic. **Export results…** also writes the gene classes and the iMAT pattern.
 

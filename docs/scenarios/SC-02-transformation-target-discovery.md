@@ -110,8 +110,12 @@ As in the papers ([ADR-0005](../adr/0005-imat-reference-and-per-reaction-epsilon
 2. **iMAT.** The genes map to reaction classes through the GPR (AND = min, OR = max). The iMAT
    MILP (Shlomi et al. 2008, ε = 1, no growth objective, solved through `imatpy`) finds one
    activity pattern that matches as many high and low reactions as possible.
-3. **Sample.** Each matched reaction is held to its pattern: an active one keeps its solved
-   direction with |v| ≥ ε, and an inactive one is fixed at 0. v_ref is the mean of
+3. **Sample.** The context model of that solution is sampled, as the authors' COBRA
+   implementation does (ADR-0006): every reaction with |v| < 1e-8 in the iMAT solution is
+   fixed at 0, whatever its class, and every other reaction keeps the model's bounds. Changed
+   reactions outside the context model are later set to unchanged (`n_dropped_outside_context`).
+   The context model is the one optimum the solver returned; equally scored optima can use very
+   different numbers of moderate reactions. v_ref is the mean of
    `reference_samples` (2,000) seeded OptGP samples, `reference_thinning` (500) steps apart.
    The pattern, the bounds it imposed, and v_ref are in
    `02_reference/imat_reference_pattern.csv`.

@@ -78,7 +78,8 @@ source → target before running.
 
 Both methods require an MIQP-capable Gurobi or CPLEX installation. The reference state follows
 the papers: the rMTA discretisation (`imat_delta`, chosen per data set), iMAT, and the mean of
-2,000 samples from the iMAT pattern's space. Per-reaction epsilon comes from the same samples;
+2,000 samples from the iMAT solution's context model (zero-flux reactions removed, as in the
+authors' COBRA implementation). Per-reaction epsilon comes from the same samples;
 the remaining differences are recorded in the report. See the
 [SC-02 contract](docs/scenarios/SC-02-transformation-target-discovery.md) and
 [config/API reference](docs/agent-reference.md#complete-transformation-workflow--cmmworkflowstransformation).

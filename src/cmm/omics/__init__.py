@@ -10,6 +10,7 @@ from cmm.omics.conditions import (
 from cmm.omics.differential import (
     DirectionMap,
     differential_expression,
+    drop_outside_context,
     gene_directions,
     gene_directions_by_fold_change,
     gene_directions_from_replicates,
@@ -74,6 +75,7 @@ __all__ = [
     "read_gene_table",
     "predict_condition_fluxes",
     "reaction_directions",
+    "drop_outside_context",
     "read_expression_table",
     "sign_flips",
 ]

@@ -91,9 +91,10 @@ Non-optimal candidates receive `-∞`; the ranking metadata records the count. E
 
 The original MTA/rMTA studies construct the source model with expression contextualization
 and flux sampling, and CMM does the same: the source expression is discretised by the rMTA rule,
-iMAT finds one activity pattern, and the source state is the mean of OptGP samples from that
-pattern's space (`cmm.features.imat_reference_state`;
-[ADR-0005](adr/0005-imat-reference-and-per-reaction-epsilon.md)). CMM then derives source→target directions from differential expression plus GPR logic. The GPR rule
+iMAT finds one solution, and the source state is the mean of OptGP samples from that
+solution's context model (`cmm.features.imat_reference_state`;
+[ADR-0005](adr/0005-imat-reference-and-per-reaction-epsilon.md),
+[ADR-0006](adr/0006-imat-context-model-reference.md)). CMM then derives source→target directions from differential expression plus GPR logic. The GPR rule
 there is Yizhak et al.'s own ternary rule — all genes elevated or all reduced under `AND`, at
 least one under `OR`, and **mixed ⇒ unchanged** — implemented as a two-pass binary
 decomposition and recorded as `gpr_rule = "yizhak2013_two_pass_binary"`. (Before 0.4.0 CMM used

@@ -116,8 +116,10 @@ must state them in words.
 1. **v_ref is built as the papers build it, with three stated differences.** Source genes are
    classed high/moderate/low by Valcárcel et al.'s rule (per-sample mean ± `imat_delta`·SD on
    log2 expression over the model's genes, `imat_beta` = 100% agreement), iMAT (ε = 1, no
-   growth objective) finds one activity pattern, and v_ref is the mean of 2,000 OptGP samples
-   from that pattern's space (thinning 500 by default). The differences, recorded as
+   growth objective) finds one solution, and v_ref is the mean of 2,000 OptGP samples from that
+   solution's context model — reactions at zero flux in it fixed at 0, as the authors' COBRA
+   implementation does (thinning 500 by default); changed reactions outside the context model
+   are dropped (`n_dropped_outside_context`). The differences, recorded as
    `reference_state_deviations`: the GPR uses AND=min/OR=max, the reverse of the iMAT paper's
    Methods wording; COBRApy builds its own warm-up points where optGpSampler used 5,000; and
    one seeded chain. State them in words. Using one of iMAT's optima, whichever the solver

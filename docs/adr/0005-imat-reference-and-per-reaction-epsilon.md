@@ -1,6 +1,7 @@
 # ADR-0005 — `v_ref` and ε come from samples of one iMAT activity pattern
 
-**Status:** Accepted · 2026-11-05 · supersedes [ADR-0002](0002-reference-state-and-epsilon.md)
+**Status:** Accepted · 2026-11-05 · sampled space amended by
+[ADR-0006](0006-imat-context-model-reference.md) (2026-12-01) · supersedes [ADR-0002](0002-reference-state-and-epsilon.md)
 (both its `v_ref` and its ε decision). An earlier draft of this record, never released, sampled
 the E-Flux2-constrained space for ε while keeping the E-Flux2 `v_ref`.
 

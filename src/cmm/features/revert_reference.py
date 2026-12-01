@@ -6,12 +6,23 @@ the activity/inactivity pattern of one of the optimal iMAT solutions. v_ref is t
 the mean of these samples." Valcárcel et al. (2019) follow the same protocol with
 optGpSampler (2,000 points, 500 steps between points).
 
-:func:`imat_reference_state` does exactly that: it solves iMAT
-(:func:`cmm.omics.imat.imat`), confines every reaction iMAT matched to its solved pattern
-(:meth:`cmm.omics.imat.IMATResult.pattern_bounds`), samples that space with COBRApy's OptGP
-sampler — an implementation of the same algorithm as optGpSampler (Megchelenbrink et al.
-2014) — and averages. The same samples then give the per-reaction significance thresholds
-(:func:`cmm.features.revert_epsilon.epsilons_from_samples`), as both papers derive them.
+:func:`imat_reference_state` builds the space the way the authors' implementation does
+(COBRA Toolbox ``iMAT.m`` and ``rMTA`` tutorial, read for behaviour only): it solves iMAT
+(:func:`cmm.omics.imat.imat`) and keeps the *context model* of that one solution — every
+reaction whose flux in the MILP solution is below :data:`CONTEXT_FLUX_TOLERANCE` (1e-8, the
+COBRA default) is removed (fixed to 0 here), whatever its expression class, and every other
+reaction keeps the model's bounds (a highly expressed reaction is not held at ``|v| >= eps``
+while sampling). That space is sampled with COBRApy's OptGP sampler — an implementation of the
+same algorithm as optGpSampler (Megchelenbrink et al. 2014) — and averaged. The same samples
+then give the per-reaction significance thresholds
+(:func:`cmm.features.revert_epsilon.epsilons_from_samples`), as both papers derive them, and
+the reactions outside the context model are reported so the direction map can drop them
+(:func:`cmm.omics.differential.drop_outside_context`; the tutorial's
+``rxnFBS(rxnInactive) = 0``).
+
+Until 2026-12 CMM sampled the full model with only the matched pattern fixed (matched high
+``|v| >= eps``, matched low 0, moderate and unmatched free). On the Recon1 prostate-cancer data
+the context-model construction brought v_ref and epsilon much closer to the published ones.
 
 **Differences from the published runs, disclosed rather than hidden.**
 
@@ -21,7 +32,10 @@ sampler — an implementation of the same algorithm as optGpSampler (Megchelenbr
   runs several chains in parallel.
 
 Using one of possibly several iMAT optima is the papers' own procedure, not a difference; the
-pattern the solver returned is kept on the result so it can be inspected.
+pattern the solver returned is kept on the result so it can be inspected. It matters more with
+the context model than with the pattern alone: optima with the same iMAT score can carry flux
+through very different numbers of moderate reactions (650 to 1,490 on Recon1 for one data set),
+and the context model is whatever the solver returned.
 """
 
 from __future__ import annotations
@@ -43,18 +57,30 @@ PUBLISHED_REFERENCE_SAMPLES = 2000
 PUBLISHED_REFERENCE_THINNING = 500
 
 
+#: A reaction whose flux in the iMAT solution is below this is outside the context model
+#: (COBRA Toolbox ``iMAT.m``'s default ``tol``).
+CONTEXT_FLUX_TOLERANCE = 1e-8
+
+
 @dataclass(frozen=True)
 class IMATReferenceState:
-    """v_ref as the mean of samples from one iMAT solution's activity pattern."""
+    """v_ref as the mean of samples from one iMAT solution's context model."""
 
     imat: IMATResult
     fluxes: dict[str, float]
+    #: The bounds imposed while sampling: (0, 0) for every reaction outside the context model.
     bounds: dict[str, tuple[float, float]]
     n_samples: int
     metadata: dict[str, object] = field(default_factory=dict)
     #: The full sample table (rows = samples). Kept for the epsilon derivation; at genome
     #: scale it is large, so callers export only the columns they need.
     samples: pd.DataFrame | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def outside_context(self) -> frozenset[str]:
+        """Reactions removed from the context model (zero flux in the iMAT solution)."""
+
+        return frozenset(self.bounds)
 
     def to_flux_state(self, name: str = "source_state_imat") -> FluxState:
         return FluxState(
@@ -65,7 +91,11 @@ class IMATReferenceState:
         )
 
     def to_frame(self) -> pd.DataFrame:
-        """One row per reaction: iMAT class and activity, imposed bounds, and v_ref."""
+        """One row per reaction: iMAT class and activity, imposed bounds, and v_ref.
+
+        The ``pattern_*_bound`` columns hold (0, 0) for a reaction outside the context model
+        and are empty for one inside it (the model's own bounds apply).
+        """
 
         frame = self.imat.to_frame()
         frame["pattern_lower_bound"] = frame["reaction_id"].map(
@@ -91,7 +121,7 @@ def imat_reference_state(
     thinning: int = PUBLISHED_REFERENCE_THINNING,
     seed: int = 0,
 ) -> IMATReferenceState:
-    """Solve iMAT, sample its activity pattern, and return the sample mean as v_ref.
+    """Solve iMAT, sample its context model, and return the sample mean as v_ref.
 
     The model is expected to carry the run's medium and condition already; it is left
     unchanged. ``gene_states`` comes from :func:`cmm.omics.imat.discretize_expression`.
@@ -107,7 +137,11 @@ def imat_reference_state(
             f"iMAT found no optimal solution ({solution.status}); there is no activity "
             "pattern to sample"
         )
-    bounds = solution.pattern_bounds(model)
+    bounds = {
+        str(rid): (0.0, 0.0)
+        for rid, value in solution.fluxes.items()
+        if abs(value) < CONTEXT_FLUX_TOLERANCE
+    }
     provenance = run_provenance(
         model,
         seed=seed,
@@ -117,8 +151,10 @@ def imat_reference_state(
         thinning=thinning,
         sampler="optgp",
         processes=1,
-        sampled_space="imat_activity_pattern",
-        n_pattern_bounds=len(bounds),
+        sampled_space="imat_context_model",
+        context_flux_tolerance=CONTEXT_FLUX_TOLERANCE,
+        n_reactions_outside_context=len(bounds),
+        n_reactions_in_context=len(model.reactions) - len(bounds),
         imat=solution.summary(),
         imat_provenance=solution.metadata,
     )

@@ -151,8 +151,10 @@ the external MOMA baseline is an opt-in cross-check.
 - **v_ref is the papers' iMAT-plus-sampling state** (ADR-0005). The source file is discretised
   per sample at mean ± `imat_delta`·SD over the model's measured genes (`imat_beta` agreement,
   Valcárcel et al. 2019). iMAT (`imat_epsilon`=1, no growth objective, AND=min/OR=max) then
-  finds one activity pattern. v_ref is the mean of `reference_samples` OptGP samples from that
-  pattern's space. The pattern and v_ref are in `02_reference/imat_reference_pattern.csv`, the
+  finds one solution. v_ref is the mean of `reference_samples` OptGP samples from that solution's
+  context model (reactions with |v| < 1e-8 in it fixed at 0, the rest at the model's bounds;
+  ADR-0006), and changed reactions outside the context model are dropped from the direction map
+  (`direction_construction.n_dropped_outside_context`; `cmm.omics.drop_outside_context`). The pattern and v_ref are in `02_reference/imat_reference_pattern.csv`, the
   gene classes in `02_reference/gene_expression_states.csv`, and the three remaining
   differences from the papers in provenance `reference_state_deviations`. Preflight warns
   (`imat_pattern`) when iMAT matches no reaction.
