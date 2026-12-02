@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import logging
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence, cast
@@ -58,6 +59,8 @@ P_VALUE_TESTS = ("ttest", "limma")
 TransformationMethod = Literal["mta", "rmta"]
 PerturbationLevel = Literal["gene", "reaction"]
 ChangedRanking = Literal["p_value", "fold_change"]
+
+logger = logging.getLogger(__name__)
 PAdjust = Literal["none", "fdr_bh"]
 EpsilonMode = Literal["per_reaction"]
 
@@ -1115,10 +1118,33 @@ def run_transformation_target_discovery(
         )
 
         # --- 02_reference ---------------------------------------------------------------
+        # Stage results are logged as they are reached: the run bundle is written only after
+        # the (long) scoring stage, and these are the numbers worth checking before it.
+        logger.info(
+            "reference: iMAT and %d samples (thinning %d) from its context model",
+            config.reference_samples,
+            config.reference_thinning,
+        )
         gene_states, imat_state = _imat_state(
             model, source_expression, model_genes, config, "source"
         )
         reference = imat_state.to_flux_state("source_state_imat")
+        imat_summary = imat_state.imat.summary()
+        logger.info(
+            "reference: genes high/moderate/low %s; iMAT %s, objective %s, reactions "
+            "high %s / low %s; context model %d of %d reactions; v_ref nonzero %d",
+            "/".join(
+                str(gene_states.summary()[key])
+                for key in ("n_high", "n_moderate", "n_low")
+            ),
+            imat_summary["status"],
+            imat_summary["objective_value"],
+            imat_summary["n_high_reactions"],
+            imat_summary["n_low_reactions"],
+            len(model.reactions) - len(imat_state.outside_context),
+            len(model.reactions),
+            sum(1 for value in imat_state.fluxes.values() if abs(value) > 1e-9),
+        )
         check(
             "imat_pattern",
             imat_state.imat.n_matched > 0,
@@ -1160,6 +1186,16 @@ def run_transformation_target_discovery(
                 "check that the two expression states differ"
             )
         n_changed = len(direction.nonsteady())
+        logger.info(
+            "direction: %d genes changed; %d reactions labelled, %d outside the context "
+            "model dropped, %d changed (up %d / down %d)",
+            int(genes.drop_duplicates("tested_as")["significant"].sum()),
+            n_labelled,
+            n_dropped_outside_context,
+            n_changed,
+            len(direction.forward()),
+            len(direction.backward()),
+        )
         low, high = PUBLISHED_CHANGED_SET_RANGE
         # The papers tune their filters until 100-200 reactions are changed; whether a run
         # lands there is a fact about the data, so it is checked on the actual count.
@@ -1218,7 +1254,16 @@ def run_transformation_target_discovery(
             )
             epsilon = thresholds.epsilons
             epsilon_rows = tuple(thresholds.to_frame().to_dict("records"))
-            direction_summary["epsilon_summary"] = thresholds.summary()
+            epsilon_summary = thresholds.summary()
+            direction_summary["epsilon_summary"] = epsilon_summary
+            logger.info(
+                "epsilon: %s reactions, minimum %s, median %s, maximum %s, %s at the floor",
+                epsilon_summary.get("n_reactions"),
+                epsilon_summary.get("minimum"),
+                epsilon_summary.get("median"),
+                epsilon_summary.get("maximum"),
+                epsilon_summary.get("n_floored"),
+            )
         else:
             epsilon = config.epsilon
         ranking = revert_targets(

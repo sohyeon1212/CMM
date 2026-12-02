@@ -8,6 +8,13 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **SC-02 logs each stage's result as it is reached.** The run bundle is written only after
+  the scoring stage, which can take days at genome scale, so the workflow now logs (logger
+  `cmm.workflows.transformation`, INFO) the gene classes, iMAT status and objective, context
+  model size and nonzero v_ref count; the changed genes, labelled, dropped-outside-context and
+  final changed reactions; and the per-reaction epsilon range — before scoring starts. No
+  computation or artifact changes.
+
 - **limma can select genes by its B statistic.** `DirectionConfig(min_b_statistic=...)` (and
   `gene_directions_limma(min_b_statistic=...)`) counts a gene as changed when limma's B
   statistic exceeds the cutoff, replacing the P cut; `min_abs_log2fc` still applies, and

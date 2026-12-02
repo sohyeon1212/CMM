@@ -1131,8 +1131,10 @@ def test_a_log2_file_gives_the_same_directions_as_its_linear_original():
 
 @pytest.mark.requires_miqp
 def test_per_reaction_run_writes_thresholds_bounds_and_the_range_check(
-    tmp_path, transformation_inputs
+    tmp_path, transformation_inputs, caplog
 ):
+    import logging
+
     from cmm.reporting import validate_transformation_run
 
     model_path, source, target = transformation_inputs
@@ -1149,9 +1151,21 @@ def test_per_reaction_run_writes_thresholds_bounds_and_the_range_check(
         direction=DirectionConfig(top_n_changed=20),
         validation=TransformationValidationConfig(enabled=False),
     )
-    result = run_transformation_target_discovery(config)
+    with caplog.at_level(logging.INFO, logger="cmm.workflows.transformation"):
+        result = run_transformation_target_discovery(config)
 
     changed = {rid for rid, value in result.direction.items() if value != 0}
+    # Stage results are logged before scoring, since the bundle is written only after it.
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "cmm.workflows.transformation"
+    ]
+    assert any(m.startswith("reference: genes high/moderate/low") for m in logged)
+    assert any(
+        m.startswith("direction:") and f"{len(changed)} changed" in m for m in logged
+    )
+    assert any(m.startswith(f"epsilon: {len(changed)} reactions") for m in logged)
     thresholds = pd.read_csv(output / "05_transformation/reaction_epsilons.csv")
     assert set(thresholds["reaction_id"]) == changed
     assert (thresholds["epsilon"] >= 1e-3).all()
