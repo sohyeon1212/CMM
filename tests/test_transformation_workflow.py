@@ -105,6 +105,7 @@ def test_source_and_target_must_differ():
         ({"imat_beta": 0.0}, "imat_beta"),
         ({"imat_beta": 1.5}, "imat_beta"),
         ({"imat_epsilon": 0.0}, "imat_epsilon"),
+        ({"imat_optimum": "first"}, "imat_optimum"),
         ({"processes": -1}, "processes"),
         ({"threads_per_worker": 0}, "threads_per_worker"),
         ({"miqp_work_limit": -1.0}, "miqp_work_limit"),
@@ -202,6 +203,7 @@ def test_provenance_records_how_v_ref_was_built_and_what_still_differs():
     assert provenance["imat_delta"] == 0.7
     assert provenance["imat_beta"] == 1.0
     assert provenance["imat_epsilon"] == 1.0
+    assert provenance["imat_optimum"] == "max_active"
     assert provenance["imat_gpr_rule"] == "AND=min, OR=max"
     assert provenance["reference_samples"] == 2000
     assert provenance["reference_thinning"] == 500

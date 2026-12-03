@@ -2,6 +2,8 @@
 
 **Status:** Accepted · 2026-12-01 · amends [ADR-0005](0005-imat-reference-and-per-reaction-epsilon.md)
 (its sampled space; the discretisation, iMAT MILP, sampler and ε rule stand).
+Amended by [ADR-0007](0007-max-active-imat-optimum.md): the iMAT solution is now the max-active
+optimum by default.
 
 ## Context
 

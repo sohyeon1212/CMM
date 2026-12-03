@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 from cobra import Model
@@ -50,6 +50,16 @@ PUBLISHED_IMAT_BETA = 1.0
 _IMAT_THRESHOLD = 0.0
 #: Recorded with every result so the GPR choice is never inferred.
 IMAT_GPR_RULE = "AND=min, OR=max"
+#: Which of iMAT's alternative optima is returned (ADR-0007). ``"max_active"`` re-solves with
+#: the iMAT score fixed at its optimum and the number of reactions carrying flux maximised;
+#: ``"returned"`` keeps whichever optimum the solver happens to return first.
+IMATOptimum = Literal["max_active", "returned"]
+IMAT_OPTIMA: tuple[str, ...] = ("max_active", "returned")
+DEFAULT_IMAT_OPTIMUM: IMATOptimum = "max_active"
+#: In the max-active re-solve a reaction counts as carrying flux at |v| >= this value. It sits
+#: well above solver tolerances times the model's bounds, so a counted reaction is truly
+#: nonzero, and well below the iMAT epsilon of 1.
+MAX_ACTIVE_FLUX = 0.01
 
 ReactionActivity = Literal[
     "active_forward", "active_reverse", "inactive", "not_matched", "moderate"
@@ -224,12 +234,20 @@ def imat(
     gene_states: Mapping[str, int],
     *,
     epsilon: float = PUBLISHED_IMAT_EPSILON,
+    optimum: IMATOptimum = DEFAULT_IMAT_OPTIMUM,
 ) -> IMATResult:
     """Solve the iMAT MILP on ``model`` as constrained (medium and condition applied).
 
     ``gene_states`` maps gene ids to 1/0/-1. Model genes missing from it are moderate (0).
     The model is not changed. A non-optimal solve is returned with an empty pattern rather than
     raised, so the caller decides how to report it.
+
+    iMAT's optimum is rarely unique: optima with the same score can differ widely in how many
+    moderate reactions carry flux, and the context model built from the solution inherits that
+    choice. With ``optimum="max_active"`` (default, ADR-0007) a second MILP fixes the iMAT score
+    at its optimum and maximises the number of reactions with ``|v| >= MAX_ACTIVE_FLUX``, which
+    makes the choice a property of the problem rather than of the solver's search path.
+    ``optimum="returned"`` keeps the first solve's solution.
     """
 
     from cobra.core.solution import get_solution
@@ -238,6 +256,8 @@ def imat(
 
     if epsilon <= 0:
         raise ValueError("epsilon must be positive")
+    if optimum not in IMAT_OPTIMA:
+        raise ValueError(f"optimum must be one of {IMAT_OPTIMA}")
     if any(value not in (-1, 0, 1) for value in gene_states.values()):
         raise ValueError("gene states must be -1, 0 or 1")
     weights = pd.Series(
@@ -260,6 +280,7 @@ def imat(
         implementation_version=_imatpy_version(),
         n_genes_high=int((weights > 0).sum()),
         n_genes_low=int((weights < 0).sum()),
+        optimum=optimum,
     )
     # imatpy's constraint and objective builders work on a copy, so ``model`` is untouched.
     # The status is read before any primal value: reading primals from an infeasible solve
@@ -280,6 +301,25 @@ def imat(
             fluxes={},
             metadata=provenance,
         )
+    imat_score = float(problem.solver.objective.value)
+    if optimum == "max_active":
+        n_active, max_status = _maximise_active(problem, imat_score)
+        if max_status != "optimal":
+            return IMATResult(
+                status=f"max_active_{max_status}",
+                objective_value=None,
+                epsilon=epsilon,
+                reaction_states=reaction_states,
+                activity={},
+                fluxes={},
+                metadata=provenance,
+            )
+        parameters = dict(provenance.get("parameters", {}))  # type: ignore[call-overload]
+        parameters.update(
+            max_active_flux=MAX_ACTIVE_FLUX,
+            n_reactions_carrying_flux_max_active=n_active,
+        )
+        provenance = {**provenance, "parameters": parameters}
     solution = get_solution(problem)
     fluxes = solution.fluxes
     tolerance = model.tolerance
@@ -307,13 +347,55 @@ def imat(
         activity[rid] = "inactive" if inactive[rid] else "not_matched"
     return IMATResult(
         status="optimal",
-        objective_value=float(solution.objective_value),
+        objective_value=imat_score,
         epsilon=epsilon,
         reaction_states=reaction_states,
         activity=activity,
         fluxes={str(rid): float(v) for rid, v in fluxes.items()},
         metadata=provenance,
     )
+
+
+def _maximise_active(problem: Model, imat_score: float) -> tuple[int, str]:
+    """Among iMAT's optima, solve for one with the most reactions carrying flux.
+
+    ``problem`` is imatpy's solved copy. Its iMAT score (a sum of binaries, so integral) is held
+    at ``imat_score``; each reaction that can move gets one binary per direction, set only when
+    the flux is at least :data:`MAX_ACTIVE_FLUX` that way, and their sum is maximised. Reactions
+    fixed at zero by their bounds are skipped. Returns the count and the solve status; on
+    success ``problem`` holds the new solution.
+    """
+
+    interface = problem.problem
+    score = problem.objective.expression
+    terms: list[Any] = []
+    constraints: list[Any] = [
+        interface.Constraint(score, lb=imat_score - 0.5, name="imat_score_fixed")
+    ]
+    for reaction in problem.reactions:
+        lb, ub = reaction.lower_bound, reaction.upper_bound
+        big = max(abs(lb), abs(ub)) + MAX_ACTIVE_FLUX
+        v = reaction.flux_expression
+        if ub >= MAX_ACTIVE_FLUX:
+            f = interface.Variable(f"max_active_f_{reaction.id}", type="binary")
+            # f = 1 forces v >= MAX_ACTIVE_FLUX; f = 0 leaves v free.
+            constraints.append(
+                interface.Constraint(v - MAX_ACTIVE_FLUX * f + big * (1 - f), lb=0)
+            )
+            terms.append(f)
+        if lb <= -MAX_ACTIVE_FLUX:
+            b = interface.Variable(f"max_active_b_{reaction.id}", type="binary")
+            constraints.append(
+                interface.Constraint(-v - MAX_ACTIVE_FLUX * b + big * (1 - b), lb=0)
+            )
+            terms.append(b)
+    problem.add_cons_vars(terms + constraints)
+    problem.objective = interface.Objective(sum(terms), direction="max")
+    problem.slim_optimize()
+    status = str(problem.solver.status)
+    if status != "optimal":
+        return 0, status
+    return int(round(problem.solver.objective.value)), status
 
 
 def _imatpy_version() -> str:

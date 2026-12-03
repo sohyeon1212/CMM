@@ -111,7 +111,7 @@ result = run_transformation_target_discovery(config)
 
 `TransformationWorkflowConfig(model_path, source_expression_path, target_expression_path,
 output_dir=None, solver=None, medium=None, condition=None, expression_scale="linear",
-imat_delta=None, imat_beta=1.0, imat_epsilon=1.0, reference_samples=2000,
+imat_delta=None, imat_beta=1.0, imat_epsilon=1.0, imat_optimum="max_active", reference_samples=2000,
 reference_thinning=500, reference_seed=0, direction=DirectionConfig(),
 candidates=CandidateConfig(), method="mta", perturbation="gene", alpha=0.66,
 epsilon="per_reaction", parameter_k=100.0, validation=TransformationValidationConfig(),
@@ -151,7 +151,9 @@ the external MOMA baseline is an opt-in cross-check.
 - **v_ref is the papers' iMAT-plus-sampling state** (ADR-0005). The source file is discretised
   per sample at mean ± `imat_delta`·SD over the model's measured genes (`imat_beta` agreement,
   Valcárcel et al. 2019). iMAT (`imat_epsilon`=1, no growth objective, AND=min/OR=max) then
-  finds one solution. v_ref is the mean of `reference_samples` OptGP samples from that solution's
+  finds one solution: by default (`imat_optimum="max_active"`, ADR-0007) the optimum with the
+  most reactions carrying |v| >= 0.01 among those with the same iMAT score; `"returned"` keeps
+  the solver's first optimum. v_ref is the mean of `reference_samples` OptGP samples from that solution's
   context model (reactions with |v| < 1e-8 in it fixed at 0, the rest at the model's bounds;
   ADR-0006), and changed reactions outside the context model are dropped from the direction map
   (`direction_construction.n_dropped_outside_context`; `cmm.omics.drop_outside_context`). The pattern and v_ref are in `02_reference/imat_reference_pattern.csv`, the

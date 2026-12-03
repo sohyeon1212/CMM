@@ -438,7 +438,8 @@ def _reference_text(provenance: Mapping[str, Any]) -> str:
         return str(provenance.get("reference_method"))
     return (
         f"iMAT (delta {provenance.get('imat_delta')}, beta {provenance.get('imat_beta')}, "
-        f"epsilon {provenance.get('imat_epsilon')}, GPR {provenance.get('imat_gpr_rule')}); "
+        f"epsilon {provenance.get('imat_epsilon')}, GPR {provenance.get('imat_gpr_rule')}, "
+        f"optimum {provenance.get('imat_optimum', 'returned')}); "
         f"mean of {provenance.get('reference_samples')} OptGP samples, thinning "
         f"{provenance.get('reference_thinning')}, seed {provenance.get('reference_seed')}"
     )

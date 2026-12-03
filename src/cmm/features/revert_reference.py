@@ -49,7 +49,13 @@ from cobra import Model
 from cmm.core.flux_state import FluxState
 from cmm.core.provenance import run_provenance
 from cmm.features.sampling import random_flux_sampling
-from cmm.omics.imat import PUBLISHED_IMAT_EPSILON, IMATResult, imat
+from cmm.omics.imat import (
+    DEFAULT_IMAT_OPTIMUM,
+    PUBLISHED_IMAT_EPSILON,
+    IMATOptimum,
+    IMATResult,
+    imat,
+)
 
 #: Yizhak et al. (2013) and Valcárcel et al. (2019) both average 2,000 samples.
 PUBLISHED_REFERENCE_SAMPLES = 2000
@@ -117,6 +123,7 @@ def imat_reference_state(
     gene_states: Mapping[str, int],
     *,
     epsilon: float = PUBLISHED_IMAT_EPSILON,
+    optimum: IMATOptimum = DEFAULT_IMAT_OPTIMUM,
     n_samples: int = PUBLISHED_REFERENCE_SAMPLES,
     thinning: int = PUBLISHED_REFERENCE_THINNING,
     seed: int = 0,
@@ -126,12 +133,13 @@ def imat_reference_state(
     The model is expected to carry the run's medium and condition already; it is left
     unchanged. ``gene_states`` comes from :func:`cmm.omics.imat.discretize_expression`.
     ``n_samples`` and ``thinning`` are part of the method, not precision knobs: v_ref and every
-    sampled epsilon depend on them.
+    sampled epsilon depend on them. ``optimum`` picks which of iMAT's alternative optima the
+    context model is built from (:func:`cmm.omics.imat.imat`; ADR-0007).
     """
 
     if n_samples < 2:
         raise ValueError("n_samples must be at least 2")
-    solution = imat(model, gene_states, epsilon=epsilon)
+    solution = imat(model, gene_states, epsilon=epsilon, optimum=optimum)
     if solution.status != "optimal":
         raise IMATReferenceError(
             f"iMAT found no optimal solution ({solution.status}); there is no activity "
@@ -147,6 +155,7 @@ def imat_reference_state(
         seed=seed,
         method="imat_reference_state",
         imat_epsilon=epsilon,
+        imat_optimum=optimum,
         n_samples=n_samples,
         thinning=thinning,
         sampler="optgp",

@@ -8,6 +8,15 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **iMAT returns the max-active optimum by default (ADR-0007).** `imat(optimum="max_active")`
+  holds the iMAT score at its optimum and re-solves for the most reactions carrying
+  |v| >= 0.01, so the context model behind MTA/rMTA's v_ref no longer depends on which optimum
+  the solver happens to return. `optimum="returned"` keeps the previous behaviour;
+  `imat_reference_state(optimum=...)` and `TransformationWorkflowConfig.imat_optimum` pass it
+  through, and provenance and the report record it. On the Recon1 Alzheimer's data the context
+  model grows from 1,118 to 2,075 reactions (the published Vref has 2,077). **This changes SC-02
+  results** relative to earlier 0.5.0 builds.
+
 - **SC-02 logs each stage's result as it is reached.** The run bundle is written only after
   the scoring stage, which can take days at genome scale, so the workflow now logs (logger
   `cmm.workflows.transformation`, INFO) the gene classes, iMAT status and objective, context

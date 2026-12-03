@@ -241,6 +241,45 @@ def test_a_moderate_reaction_unused_by_the_imat_solution_leaves_the_context(
     assert (state.samples["LEAK"].abs() <= 1e-9).all()
 
 
+def test_max_active_picks_the_optimum_with_the_most_reactions_carrying_flux(
+    branched_model,
+):
+    from cobra import Reaction
+
+    # A gene-less (moderate) bypass A -> P. Every optimum matches all five labels whether or
+    # not it is used, so iMAT alone leaves it to the solver; max-active must route flux into it.
+    bypass = Reaction("BYPASS", lower_bound=0.0, upper_bound=1000.0)
+    bypass.add_metabolites(
+        {branched_model.metabolites.A_c: -1, branched_model.metabolites.P_c: 1}
+    )
+    branched_model.add_reactions([bypass])
+
+    result = imat(branched_model, STATES)
+    returned = imat(branched_model, STATES, optimum="returned")
+
+    assert result.status == returned.status == "optimal"
+    assert result.objective_value == returned.objective_value == pytest.approx(5.0)
+    assert result.n_matched == returned.n_matched == 5
+    assert result.fluxes["BYPASS"] >= 0.01 - 1e-9
+    assert all(abs(result.fluxes[r]) <= 1e-9 for r in ("R3", "R5"))
+    carrying = sum(1 for v in result.fluxes.values() if abs(v) >= 0.01 - 1e-9)
+    parameters = result.metadata["parameters"]
+    assert carrying == parameters["n_reactions_carrying_flux_max_active"] == 5
+    assert parameters["max_active_flux"] == 0.01
+    assert result.metadata["parameters"]["optimum"] == "max_active"
+    assert returned.metadata["parameters"]["optimum"] == "returned"
+    assert "n_reactions_carrying_flux_max_active" not in returned.metadata["parameters"]
+
+    state = imat_reference_state(branched_model, STATES, n_samples=50, thinning=5)
+    assert "BYPASS" not in state.outside_context
+    assert state.metadata["parameters"]["imat_optimum"] == "max_active"
+
+
+def test_unknown_imat_optimum_is_refused(branched_model):
+    with pytest.raises(ValueError, match="optimum must be one of"):
+        imat(branched_model, STATES, optimum="first")  # type: ignore[arg-type]
+
+
 def test_drop_outside_context_unlabels_unreachable_changes():
     from cmm.omics import DirectionMap, drop_outside_context
 

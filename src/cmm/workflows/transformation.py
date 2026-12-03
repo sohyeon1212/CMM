@@ -274,6 +274,8 @@ class TransformationWorkflowConfig:
     imat_delta: float | None = None
     imat_beta: float = 1.0  # every sample must agree
     imat_epsilon: float = 1.0  # Shlomi et al. (2008)
+    #: Which of iMAT's alternative optima the context model is built from (ADR-0007).
+    imat_optimum: str = "max_active"
     #: Sampling behind v_ref and ``epsilon="per_reaction"``. Both papers draw 2,000 samples;
     #: epsilon scales with 1/sqrt(n), so the count is part of the method. Valcárcel et al.
     #: used 500 steps between samples.
@@ -358,6 +360,10 @@ class TransformationWorkflowConfig:
             raise ValueError("imat_beta must be in (0, 1]")
         if self.imat_epsilon <= 0:
             raise ValueError("imat_epsilon must be positive")
+        from cmm.omics.imat import IMAT_OPTIMA
+
+        if self.imat_optimum not in IMAT_OPTIMA:
+            raise ValueError(f"imat_optimum must be one of {IMAT_OPTIMA}")
         if self.method not in ("mta", "rmta"):
             raise ValueError("method must be 'mta' or 'rmta'")
         if self.perturbation not in ("gene", "reaction"):
@@ -449,6 +455,7 @@ class TransformationWorkflowConfig:
             "imat_delta": self.imat_delta,
             "imat_beta": self.imat_beta,
             "imat_epsilon": self.imat_epsilon,
+            "imat_optimum": self.imat_optimum,
             "imat_gpr_rule": IMAT_GPR_RULE,
             "imat_discretisation_transform": "value"
             if self.expression_scale == "log2"
@@ -799,6 +806,7 @@ def _imat_state(model, expression, model_genes, config, role):
             model,
             states.states,
             epsilon=config.imat_epsilon,
+            optimum=config.imat_optimum,
             n_samples=config.reference_samples,
             thinning=config.reference_thinning,
             seed=config.reference_seed,
