@@ -20,23 +20,23 @@ results cannot be mistaken for rMTA.
    applies that rule to the samples behind an iMAT reference state
    (:func:`cmm.features.revert_reference.imat_reference_state`). A scalar keeps CMM's
    earlier behaviour, and the provenance records which form was used.
-2. For ``rmta``, the impossible-change mask is applied to the *already reversed* direction map
-   when building the worst-case problem, whereas the COBRA Toolbox masks in preprocessing
-   (``diffexprs2rxnFBS.m``) and reverses the masked map. The two orders disagree for an
-   inactive irreversible reaction: a raw ``+1`` becomes ``0`` here and ``-1`` there, and a raw
-   ``-1`` becomes ``+1`` here and ``0`` there. Masking after the swap is the physically
-   consistent reading — a backward move on an inactive irreversible reaction is impossible in
-   either frame — but it is not the reference implementation's order, and it changes ``wTS``
-   and therefore Equation 9's branch. Unverified against ``rMTA.m`` itself.
-3. ``reference_state`` is a plain :class:`~cmm.core.flux_state.FluxState` argument; this
+2. ``reference_state`` is a plain :class:`~cmm.core.flux_state.FluxState` argument; this
    module does not build it. SC-02 and the GUI pass the papers' iMAT-plus-sampling mean from
    :func:`cmm.features.revert_reference.imat_reference_state`, whose remaining differences
    from the published runs are listed there.
-4. The published transformation score divides by the steady-set L1 deviation, which is zero
+3. The published transformation score divides by the steady-set L1 deviation, which is zero
    for a large fraction of candidates on small models (38 of 69 on ``e_coli_core``) and makes
    the score ``±inf``. The denominator is floored at ``epsilon`` — the method's own threshold
    for a change that counts — so the score stays finite and orderable. See
-   :func:`_transformation_score`.
+   :func:`_transformation_score`. COBRA Toolbox ``MTA_TS.m`` has no floor (and returns NaN for
+   no movement at all, where CMM returns 0).
+4. COBRA Toolbox ``rMTA.m`` scores a candidate ``-Inf`` when its solution vector has norm
+   ``<= 1``. ``MTA_MIQP.m`` returns an all-zero vector when a solve throws or is infeasible, so
+   that check catches failed solves. CMM reads the solver status instead (a candidate whose
+   solve did not end ``optimal`` or ``work_limit`` scores ``-inf``) and has no norm check.
+   Like COBRA, CMM scores the incumbent of an MIQP stopped by its budget. COBRA's tutorial
+   stops at a 60 s time limit with relative MIP gap 1e-5; CMM uses a deterministic work limit
+   and the backend's default gap.
 """
 
 from __future__ import annotations
