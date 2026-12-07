@@ -453,6 +453,10 @@ that intends to follow the paper must set both:
   `min_abs_log2fc` adds their fold-change floor (20% on the AD data); it is off by default.
   With limma, `min_b_statistic` replaces the P cut by limma's B statistic (`B > cutoff`), their
   Alzheimer's filter (B > 4.25); tested against limma's own B values on a fixed matrix.
+  `paired=True` fits limma's `~pair + group` design for matched samples; it is not in either
+  paper. A test with a donor effect larger than the treatment checks three things: the paired
+  fit detects the within-pair shift that the unpaired fit misses, its log2 fold change is the
+  mean within-pair difference, and the column pairs are recorded.
   The GUI's Revert tab exports each run to a new folder: `ranking.csv` (rTS with
   bTS/mTS/wTS, and `equivalent_targets`: the genes with the same knockout effect, or the fully
   coupled reactions, that each candidate was scored for),

@@ -162,6 +162,11 @@ class DirectionConfig:
     #: then unused and ``p_adjust`` must be ``"none"``. Valcárcel et al.'s Alzheimer's filter is
     #: ``min_b_statistic=4.25`` with ``min_abs_log2fc=0.263`` (a 20% change).
     min_b_statistic: float | None = None
+    #: limma only: source column k and target column k come from the same subject (donor,
+    #: patient, batch). limma then fits ``~pair + group`` and tests the treatment within pairs.
+    #: Pairing is by column position, so both files need the same number of replicate columns
+    #: in matching order. Valcárcel et al. fit the unpaired two-group design.
+    paired: bool = False
     top_n_changed: int | None = 200
     ranking: ChangedRanking = "p_value"
 
@@ -196,6 +201,13 @@ class DirectionConfig:
                     "min_b_statistic replaces the P criterion; set p_adjust='none' "
                     "(p_value_cutoff is not used)"
                 )
+        if not isinstance(self.paired, bool):
+            raise ValueError("paired must be true or false")
+        if self.paired and self.significance != "limma":
+            raise ValueError(
+                "paired applies to significance='limma' only; the paired design is a limma "
+                "model (~pair + group)"
+            )
         if self.up_threshold < 0 or self.down_threshold < 0:
             raise ValueError("fold-change thresholds must be non-negative")
         if self.top_n_changed is not None and self.top_n_changed < 1:
@@ -473,6 +485,7 @@ class TransformationWorkflowConfig:
             "p_adjust": self.direction.p_adjust,
             "min_abs_log2fc": self.direction.min_abs_log2fc,
             "min_b_statistic": self.direction.min_b_statistic,
+            "paired": self.direction.paired,
             "up_threshold": self.direction.up_threshold,
             "down_threshold": self.direction.down_threshold,
             "top_n_changed": self.direction.top_n_changed,
@@ -908,6 +921,7 @@ def _gene_directions(
                 p_adjust=config.p_adjust,
                 min_abs_log2fc=config.min_abs_log2fc,
                 min_b_statistic=config.min_b_statistic,
+                paired=config.paired,
             )
         else:
             tested = gene_directions_by_fold_change(
@@ -1220,6 +1234,7 @@ def run_transformation_target_discovery(
             "p_adjust": config.direction.p_adjust,
             "min_abs_log2fc": config.direction.min_abs_log2fc,
             "min_b_statistic": config.direction.min_b_statistic,
+            "paired": config.direction.paired,
             "n_genes_compared": int(len(genes)),
             "n_genes_significant": int(genes["significant"].sum()),
             # Duplicate transcript rows are tested once; these say how many tests ran.

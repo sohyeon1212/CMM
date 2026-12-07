@@ -149,6 +149,10 @@ fall back to the t-test). limma estimates its variance prior from every row it i
 the expression rows are the tested population. When the user gives a B-statistic filter (e.g.
 Valcárcel et al.'s Alzheimer's B > 4.25 with a 20% change), set `direction.min_b_statistic`
 (with `p_adjust="none"`) and `min_abs_log2fc` rather than translating it to a P cutoff.
+When the user says the samples are matched (source replicate k and target replicate k come from
+the same donor, patient or batch) and asks for a paired test, set `direction.paired=true`
+(limma only). Pairing is by column position, so do not reorder the columns. Never pair on
+your own initiative.
 Fall back to a fold-change cut only for
 single-measurement data, and say that the published test was not applied.
 

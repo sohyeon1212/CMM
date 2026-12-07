@@ -137,8 +137,8 @@ candidate whose MIQP stops there is scored on its best solution, written with
 `ranking_provenance.n_work_limited`, and called out in the report. Other backends ignore it.
 
 `DirectionConfig(significance="ttest"|"limma"|"fold_change", p_value_cutoff=0.05, up_threshold=1.0,
-down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, min_b_statistic=None, top_n_changed=200,
-ranking="p_value")`;
+down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, min_b_statistic=None, paired=False,
+top_n_changed=200, ranking="p_value")`;
 `CandidateConfig(exclude_blocked=True, exclude_essential=True, essential_growth_fraction=0.20,
 collapse_coupled_sets=None, explicit=None)`;
 `TransformationValidationConfig(enabled=True, run_moma_baseline=False, epsilon_sweep=())`.
@@ -187,6 +187,12 @@ the external MOMA baseline is an opt-in cross-check.
   `"none"`; `min_abs_log2fc` still applies. Valcárcel et al.'s Alzheimer's filter is
   `min_b_statistic=4.25, min_abs_log2fc=0.263`. `direction_construction.min_b_statistic` and
   `limma.criterion` record which criterion ran.
+  `paired=True` (limma only) is for matched samples (same donor, patient or batch on both
+  sides). limma fits `~pair + group`, pairing source column k with target column k, so both
+  files need the same number of replicate columns in matching order.
+  `limma.design` and `limma.pairs` record the design and the column pairs. Valcárcel et al.
+  fit the unpaired two-group design, so a paired run deviates from the published test and
+  must say so.
   With `transcript_separator` set, identical transcript rows are tested once for every test
   (`n_rows_tested`, `n_rows_merged_as_duplicate_transcripts`; `tested_as` column in
   `03_direction/gene_differential_expression.csv`).
@@ -776,7 +782,7 @@ differential_expression(model, source, target, *, reference=None, up_threshold=1
 gene_directions_from_replicates(source, target, *, p_value_cutoff=0.05,
                                 p_adjust="none", min_abs_log2fc=0.0)  # -> evidence frame
 gene_directions_limma(source, target, *, p_value_cutoff=0.05, p_adjust="none",
-                      min_abs_log2fc=0.0, min_b_statistic=None,
+                      min_abs_log2fc=0.0, min_b_statistic=None, paired=False,
                       rscript="Rscript")  # -> evidence frame + B, df_total
 limma_status(rscript="Rscript")  # -> {"limma", "R", "rscript"}; raises LimmaUnavailableError
 describe_expression_columns(frame)  # -> ExpressionColumns: .samples, .dropped,

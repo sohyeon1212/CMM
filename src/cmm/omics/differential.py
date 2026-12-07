@@ -281,6 +281,7 @@ def gene_directions_limma(
     p_adjust: Literal["none", "fdr_bh"] = "none",
     min_abs_log2fc: float = 0.0,
     min_b_statistic: float | None = None,
+    paired: bool = False,
     rscript: str = "Rscript",
 ) -> "pd.DataFrame":
     """Discretize replicate expression by limma's moderated t-test (Valcárcel et al. 2019).
@@ -306,6 +307,14 @@ def gene_directions_limma(
     and ``p_value_cutoff`` is then not used. Valcárcel et al. select their Alzheimer's genes this
     way (B > 4.25 with a 20% fold change). It cannot be combined with ``p_adjust="fdr_bh"``,
     so one run has one criterion. ``min_abs_log2fc`` applies to either criterion.
+
+    ``paired=True`` is for designs where source column *k* and target column *k* come from
+    the same subject (donor, patient, culture batch). The limma design gains a pair factor
+    (``~pair + group``), so the group effect is tested within pairs and between-subject
+    variation is not counted as noise. Pairing is by column position, so both frames must have
+    the same number of columns in matching order. With subject effects larger than the
+    treatment effect, an unpaired fit can find nothing that a paired fit finds. Valcárcel et
+    al. fit the two-group design; a paired fit is a CMM option for paired data.
     The returned frame has the same columns as that function plus limma's ``B`` statistic and
     moderated degrees of freedom; ``frame.attrs["limma"]`` records the R and limma versions.
     """
@@ -344,6 +353,12 @@ def gene_directions_limma(
             f"{source.shape[1]} and {target.shape[1]}. Use gene_directions() for a "
             "fold-change cut, and state that the published test was not applied."
         )
+    if paired and source.shape[1] != target.shape[1]:
+        raise ValueError(
+            "a paired limma design pairs source column k with target column k, so both "
+            f"sides need the same number of columns; this pair has {source.shape[1]} and "
+            f"{target.shape[1]}"
+        )
     src, tgt = source.loc[shared], target.loc[shared]
     if src.isna().to_numpy().any() or tgt.isna().to_numpy().any():
         raise ValueError("expression for limma must not contain missing values")
@@ -370,6 +385,7 @@ def gene_directions_limma(
                 str(src.shape[1]),
                 str(work / "output.csv"),
                 str(work / "versions.txt"),
+                *(["paired"] if paired else []),
             ],
             env=_rscript_environment(),
             capture_output=True,
@@ -428,6 +444,13 @@ def gene_directions_limma(
         "n_genes_tested": int(len(frame)),
         "criterion": "B" if min_b_statistic is not None else "P",
         "min_b_statistic": min_b_statistic,
+        "paired": bool(paired),
+        "design": "~pair + group" if paired else "~group",
+        **(
+            {"pairs": [[str(s), str(g)] for s, g in zip(src.columns, tgt.columns)]}
+            if paired
+            else {}
+        ),
     }
     return frame
 

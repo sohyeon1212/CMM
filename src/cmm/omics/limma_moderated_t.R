@@ -2,16 +2,20 @@
 # cmm.omics.differential.gene_directions_limma. CMM does not reimplement limma; this script
 # only fits the published model and writes limma's own statistics back.
 #
-# Usage: Rscript --vanilla limma_moderated_t.R <input.csv> <n_source> <output.csv> <versions.txt>
+# Usage: Rscript --vanilla limma_moderated_t.R <input.csv> <n_source> <output.csv> <versions.txt> [paired]
 #   input.csv : first column gene id, then n_source source columns, then the target columns,
 #               values already on the log2 scale
+#   paired    : optional literal "paired". Source column k and target column k come from the
+#               same subject (donor, patient, batch); the design gains a pair factor
+#               (~pair + group) and the group coefficient is tested within pairs.
 #   output.csv: gene_id, log2_fold_change, t_statistic, p_value, p_adjusted_bh, B,
 #               df_total, df_prior, s2_prior  (one row per input gene, input order)
 
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 4L) {
-  stop("usage: limma_moderated_t.R <input.csv> <n_source> <output.csv> <versions.txt>")
+if (!(length(args) %in% c(4L, 5L)) || (length(args) == 5L && args[[5]] != "paired")) {
+  stop("usage: limma_moderated_t.R <input.csv> <n_source> <output.csv> <versions.txt> [paired]")
 }
+paired <- length(args) == 5L
 suppressPackageStartupMessages(library(limma))
 
 table <- read.csv(args[[1]], check.names = FALSE, stringsAsFactors = FALSE,
@@ -25,13 +29,23 @@ n_target <- ncol(values) - n_source
 if (n_source < 2L || n_target < 2L) {
   stop("limma needs at least two replicates per state")
 }
+if (paired && n_source != n_target) {
+  stop("a paired design needs the same number of source and target columns")
+}
 
-# Source is the reference level, so coefficient 2 is target - source (log2 fold change).
+# Source is the reference level, so the "grouptarget" coefficient is target - source (log2
+# fold change); with a pair factor it is the within-pair difference.
 group <- factor(c(rep("source", n_source), rep("target", n_target)),
                 levels = c("source", "target"))
-design <- model.matrix(~group)
+if (paired) {
+  pair <- factor(c(seq_len(n_source), seq_len(n_target)))
+  design <- model.matrix(~pair + group)
+} else {
+  design <- model.matrix(~group)
+}
 fit <- eBayes(lmFit(values, design))
-top <- topTable(fit, coef = 2, number = Inf, sort.by = "none", adjust.method = "BH")
+top <- topTable(fit, coef = "grouptarget", number = Inf, sort.by = "none",
+                adjust.method = "BH")
 top <- top[ids, , drop = FALSE]
 
 out <- data.frame(

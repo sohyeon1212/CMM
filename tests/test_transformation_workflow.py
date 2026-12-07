@@ -1531,6 +1531,52 @@ def test_workflow_passes_the_b_criterion_to_limma(monkeypatch):
     assert seen["min_b_statistic"] == 4.25 and seen["p_adjust"] == "none"
 
 
+def test_paired_limma_config_is_recorded_and_passed(monkeypatch):
+    config = _config(direction=DirectionConfig(significance="limma", paired=True))
+    assert config.direction.paired is True
+    assert config.to_provenance()["paired"] is True
+    assert _config().to_provenance()["paired"] is False
+    mapped = TransformationWorkflowConfig.from_mapping(
+        {
+            "model_path": "model.xml",
+            "source_expression_path": "source.csv",
+            "target_expression_path": "target.csv",
+            "imat_delta": 0.5,
+            "direction": {"significance": "limma", "paired": True},
+        }
+    )
+    assert mapped.direction.paired is True
+
+    from cmm.omics import differential
+
+    seen = {}
+
+    def fake_limma(source, target, **kwargs):
+        seen.update(kwargs)
+        frame = differential.gene_directions_from_replicates(source, target)
+        frame.attrs["limma"] = {"paired": kwargs["paired"]}
+        return frame
+
+    monkeypatch.setattr(differential, "gene_directions_limma", fake_limma)
+    source = pd.DataFrame(np.full((2, 3), 8.0) + [0.0, 0.1, -0.1], index=["a", "b"])
+    _gene_directions(
+        source, source + 1.0, DirectionConfig(significance="limma", paired=True)
+    )
+    assert seen["paired"] is True
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"significance": "ttest", "paired": True}, "significance='limma' only"),
+        ({"significance": "limma", "paired": "yes"}, "true or false"),
+    ],
+)
+def test_paired_is_validated(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        _config(direction=DirectionConfig(**kwargs))
+
+
 def test_unknown_significance_test_is_refused():
     with pytest.raises(ValueError, match="significance must be"):
         _config(direction=DirectionConfig(significance="wilcoxon"))  # type: ignore[arg-type]

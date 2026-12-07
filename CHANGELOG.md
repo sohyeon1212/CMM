@@ -24,6 +24,13 @@ obsolete internal planning documents are removed from the public source tree.
   final changed reactions; and the per-reaction epsilon range — before scoring starts. No
   computation or artifact changes.
 
+- **limma can fit a paired design.** `DirectionConfig(paired=True)` (and
+  `gene_directions_limma(paired=True)`) fits limma's `~pair + group` for matched samples,
+  pairing source column k with target column k. The treatment is then tested within pairs,
+  and between-subject variation is not counted as noise. The run summary records
+  `limma.design` and `limma.pairs`, and the report names the design. Neither MTA nor rMTA uses
+  a paired design, so a paired run deviates from the published test.
+
 - **limma can select genes by its B statistic.** `DirectionConfig(min_b_statistic=...)` (and
   `gene_directions_limma(min_b_statistic=...)`) counts a gene as changed when limma's B
   statistic exceeds the cutoff, replacing the P cut; `min_abs_log2fc` still applies, and

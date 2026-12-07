@@ -494,6 +494,44 @@ def test_limma_b_statistic_criterion_replaces_the_p_cut():
     assert gene_directions_limma(source, target).attrs["limma"]["criterion"] == "P"
 
 
+@requires_limma
+def test_paired_limma_tests_the_treatment_within_pairs():
+    import numpy as np
+    import pandas as pd
+
+    from cmm.omics.differential import gene_directions_limma
+
+    # Three donors whose baselines differ far more than the treatment shifts them. Gene
+    # "treated" moves by +1 log2 within every donor; the 200 background genes do not move.
+    rng = np.random.default_rng(7)
+    donor = np.array([0.0, 3.0, -3.0])
+    base = rng.normal(8.0, 1.0, size=(201, 1))
+    noise_s = rng.normal(0.0, 0.1, size=(201, 3))
+    noise_t = rng.normal(0.0, 0.1, size=(201, 3))
+    source = pd.DataFrame(
+        base + donor + noise_s, index=["treated", *map(str, range(200))]
+    )
+    target = pd.DataFrame(base + donor + noise_t, index=source.index)
+    target.loc["treated"] += 1.0
+    source.columns = ["s1", "s2", "s3"]
+    target.columns = ["t1", "t2", "t3"]
+
+    unpaired = gene_directions_limma(source, target, p_adjust="fdr_bh")
+    paired = gene_directions_limma(source, target, p_adjust="fdr_bh", paired=True)
+    assert unpaired.loc["treated", "direction"] == 0
+    assert paired.loc["treated", "direction"] == 1
+    assert paired.loc["treated", "p_value"] < 1e-4 < unpaired.loc["treated", "p_value"]
+    # balanced pairs: the paired log2 fold change is the mean within-pair difference
+    assert paired.loc["treated", "log2_fold_change"] == pytest.approx(
+        (target.loc["treated"].to_numpy() - source.loc["treated"].to_numpy()).mean()
+    )
+    info = paired.attrs["limma"]
+    assert info["paired"] is True and info["design"] == "~pair + group"
+    assert info["pairs"] == [["s1", "t1"], ["s2", "t2"], ["s3", "t3"]]
+    assert unpaired.attrs["limma"]["design"] == "~group"
+    assert "pairs" not in unpaired.attrs["limma"]
+
+
 def test_limma_validates_inputs_before_calling_r():
     import numpy as np
     import pandas as pd
@@ -512,6 +550,9 @@ def test_limma_validates_inputs_before_calling_r():
         gene_directions_limma(three, three, min_b_statistic=4.25, p_adjust="fdr_bh")
     with pytest.raises(ValueError, match="finite"):
         gene_directions_limma(three, three, min_b_statistic=float("nan"))
+    two = pd.DataFrame(np.ones((2, 2)), index=["a", "b"])
+    with pytest.raises(ValueError, match="same number of columns"):
+        gene_directions_limma(two, three, paired=True)
     gap = three.copy()
     gap.iloc[0, 0] = np.nan
     with pytest.raises(ValueError, match="missing values"):

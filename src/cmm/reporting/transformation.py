@@ -861,6 +861,17 @@ def _compose(
                 *(
                     [
                         {
+                            "setting": "limma design",
+                            "value": "paired (~pair + group; source column k with "
+                            "target column k)",
+                        }
+                    ]
+                    if direction.get("paired")
+                    else []
+                ),
+                *(
+                    [
+                        {
                             "setting": "gene criterion",
                             "value": f"limma B > {direction['min_b_statistic']}",
                         }
