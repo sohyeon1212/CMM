@@ -216,10 +216,11 @@ def gene_directions_from_replicates(
 
 
 LIMMA_SCRIPT = "limma_moderated_t.R"
+LIMMA_VOOM_SCRIPT = "limma_voom.R"
 
 
 class LimmaUnavailableError(RuntimeError):
-    """Rscript or the Bioconductor ``limma`` package cannot be used."""
+    """Rscript or a needed Bioconductor package (``limma``, ``edgeR``) cannot be used."""
 
 
 def _rscript_environment() -> dict[str, str]:
@@ -271,6 +272,237 @@ def limma_status(rscript: str = "Rscript") -> dict[str, str]:
         )
     lines = completed.stdout.decode("utf-8", errors="replace").split()
     return {"limma": lines[0], "R": lines[1], "rscript": executable}
+
+
+def limma_voom_status(rscript: str = "Rscript") -> dict[str, str]:
+    """Versions of R, limma and edgeR that :func:`gene_directions_limma_voom` would use.
+
+    voom's library normalisation (TMM) and low-count filter (``filterByExpr``) come from edgeR,
+    so both packages must load. Raises :class:`LimmaUnavailableError` naming what is missing.
+    """
+
+    import subprocess
+
+    status = limma_status(rscript)
+    completed = subprocess.run(
+        [
+            status["rscript"],
+            "--vanilla",
+            "-e",
+            'cat(as.character(packageVersion("edgeR")), "\\n", sep = "")',
+        ],
+        env=_rscript_environment(),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise LimmaUnavailableError(
+            "the Bioconductor package 'edgeR' is not installed for "
+            f"{status['rscript']}: {detail or 'no output'}. limma-voom needs it for TMM "
+            "normalisation; install it with BiocManager::install('edgeR')"
+        )
+    status["edgeR"] = completed.stdout.decode("utf-8", errors="replace").split()[0]
+    return status
+
+
+def looks_like_counts(table: "pd.DataFrame") -> bool:
+    """Whether every value is a non-negative whole number, as raw read counts are.
+
+    A heuristic for preflight warnings, not a platform detector: normalised microarray values
+    and TPM are almost never all integers, while raw RNA-seq counts always are.
+    """
+
+    import numpy as np
+
+    values = table.to_numpy(dtype=float)
+    return bool(
+        values.size
+        and np.isfinite(values).all()
+        and (values >= 0).all()
+        and (values == np.round(values)).all()
+        and values.max() > 0
+    )
+
+
+def gene_directions_limma_voom(
+    source_counts: "pd.DataFrame",
+    target_counts: "pd.DataFrame",
+    *,
+    p_value_cutoff: float = 0.05,
+    p_adjust: Literal["none", "fdr_bh"] = "none",
+    min_abs_log2fc: float = 0.0,
+    min_b_statistic: float | None = None,
+    paired: bool = False,
+    rscript: str = "Rscript",
+) -> "pd.DataFrame":
+    """Discretize RNA-seq read counts by limma-voom (Law et al. 2014).
+
+    The RNA-seq counterpart of :func:`gene_directions_limma`. Valcárcel et al. (2019) select
+    changed genes with limma; for count data the limma authors' pipeline is voom, which
+    estimates the mean-variance trend of log-counts and gives every observation a precision
+    weight before the same linear model and empirical-Bayes moderation. This calls the
+    Bioconductor packages through ``Rscript`` and returns their statistics unchanged:
+    ``DGEList`` -> ``filterByExpr`` -> ``calcNormFactors`` (TMM) -> ``voom`` -> ``lmFit`` ->
+    ``eBayes`` -> ``topTable``.
+
+    Both frames hold **raw read counts** (non-negative whole numbers) indexed by gene, one
+    column per replicate, for every measured gene: the variance prior and TMM factors are
+    estimated from all rows. Genes that ``filterByExpr`` removes as too lowly expressed to test
+    are returned with ``tested=False``, missing statistics and direction 0.
+
+    ``p_adjust``, ``min_abs_log2fc``, ``min_b_statistic`` and ``paired`` behave as in
+    :func:`gene_directions_limma`. ``frame.attrs["limma"]`` records the R, limma and edgeR
+    versions, the design, the number of genes tested and filtered, and the TMM factor range.
+    """
+
+    import subprocess
+    import tempfile
+    from importlib import resources
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+
+    if min_abs_log2fc < 0.0:
+        raise ValueError("min_abs_log2fc must be non-negative")
+    if not 0.0 < p_value_cutoff <= 1.0:
+        raise ValueError("p_value_cutoff must be in (0, 1]")
+    if p_adjust not in ("none", "fdr_bh"):
+        raise ValueError("p_adjust must be 'none' or 'fdr_bh'")
+    if min_b_statistic is not None:
+        if not np.isfinite(min_b_statistic):
+            raise ValueError("min_b_statistic must be a finite number")
+        if p_adjust != "none":
+            raise ValueError(
+                "min_b_statistic replaces the P criterion; it cannot be combined with "
+                "p_adjust='fdr_bh'"
+            )
+    shared = source_counts.index.intersection(target_counts.index)
+    if not len(shared):
+        raise ValueError(
+            "source and target counts share no gene ids; check that both use the same "
+            "identifier system"
+        )
+    if source_counts.shape[1] < 2 or target_counts.shape[1] < 2:
+        raise ValueError(
+            "limma-voom needs at least two replicates on each side; this pair has "
+            f"{source_counts.shape[1]} and {target_counts.shape[1]}"
+        )
+    if paired and source_counts.shape[1] != target_counts.shape[1]:
+        raise ValueError(
+            "a paired limma design pairs source column k with target column k, so both "
+            f"sides need the same number of columns; this pair has "
+            f"{source_counts.shape[1]} and {target_counts.shape[1]}"
+        )
+    src, tgt = source_counts.loc[shared], target_counts.loc[shared]
+    for role, table in (("source", src), ("target", tgt)):
+        if not looks_like_counts(table):
+            raise ValueError(
+                f"{role} counts must be raw read counts (non-negative whole numbers); "
+                "voom models count data, so normalised values (TPM, FPKM, CPM, log2) "
+                "cannot be used. For normalised expression use significance='limma'"
+            )
+
+    status = limma_voom_status(rscript)
+    script = resources.files("cmm.omics").joinpath(LIMMA_VOOM_SCRIPT)
+    with (
+        tempfile.TemporaryDirectory(prefix="cmm-voom-") as tmp,
+        resources.as_file(script) as script_path,
+    ):
+        work = Path(tmp)
+        values = pd.concat([src, tgt], axis=1)
+        values.columns = [f"source_{i}" for i in range(1, src.shape[1] + 1)] + [
+            f"target_{i}" for i in range(1, tgt.shape[1] + 1)
+        ]
+        values.index = [str(gene) for gene in values.index]
+        values.astype("int64").to_csv(work / "input.csv", index_label="gene_id")
+        completed = subprocess.run(
+            [
+                status["rscript"],
+                "--vanilla",
+                str(script_path),
+                str(work / "input.csv"),
+                str(src.shape[1]),
+                str(work / "output.csv"),
+                str(work / "versions.txt"),
+                *(["paired"] if paired else []),
+            ],
+            env=_rscript_environment(),
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = "\n".join(
+                stream.decode("utf-8", errors="replace").strip()
+                for stream in (completed.stdout, completed.stderr)
+            ).strip()
+            raise LimmaUnavailableError(
+                f"limma-voom failed ({completed.returncode}): {detail}"
+            )
+        result = pd.read_csv(work / "output.csv", dtype={"gene_id": str})
+        versions = dict(
+            line.split("=", 1)
+            for line in (work / "versions.txt").read_text().splitlines()
+            if "=" in line
+        )
+
+    if list(result["gene_id"]) != [str(gene) for gene in shared]:
+        raise LimmaUnavailableError(
+            "limma-voom returned genes in a different order than given"
+        )
+    tested = result["tested"].astype(str).str.upper().eq("TRUE").to_numpy()
+    frame = pd.DataFrame(
+        {
+            "log2_fold_change": result["log2_fold_change"].to_numpy(),
+            "t_statistic": result["t_statistic"].to_numpy(),
+            "p_value": result["p_value"].to_numpy(),
+        },
+        index=shared,
+    )
+    b_statistic = result["B"].to_numpy()
+    if min_b_statistic is not None:
+        significant = b_statistic > min_b_statistic
+    elif p_adjust == "fdr_bh":
+        frame["p_adjusted"] = result["p_adjusted_bh"].to_numpy()
+        significant = frame["p_adjusted"].to_numpy() < p_value_cutoff
+    else:
+        significant = frame["p_value"].to_numpy() < p_value_cutoff
+    if min_abs_log2fc > 0.0:
+        significant &= np.abs(frame["log2_fold_change"].to_numpy()) >= min_abs_log2fc
+    # NaN comparisons are False, so a filtered gene is never significant.
+    frame["significant"] = significant & tested
+    frame["direction"] = np.where(
+        ~frame["significant"], 0, np.where(frame["log2_fold_change"] > 0, 1, -1)
+    ).astype(int)
+    frame["B"] = b_statistic
+    frame["df_total"] = result["df_total"].to_numpy()
+    frame["tested"] = tested
+    frame.attrs["limma"] = {
+        "limma": versions.get("limma", status["limma"]),
+        "edgeR": versions.get("edgeR", status["edgeR"]),
+        "R": versions.get("R", status["R"]),
+        "pipeline": "DGEList, filterByExpr, calcNormFactors(TMM), voom, lmFit, eBayes",
+        "df_prior": _finite_or_text(float(result["df_prior"].iloc[0])),
+        "s2_prior": float(result["s2_prior"].iloc[0]),
+        "n_genes_given": int(len(frame)),
+        "n_genes_tested": int(tested.sum()),
+        "n_genes_filtered": int((~tested).sum()),
+        "tmm_factor_range": [
+            float(result["norm_factor_min"].iloc[0]),
+            float(result["norm_factor_max"].iloc[0]),
+        ],
+        "criterion": "B" if min_b_statistic is not None else "P",
+        "min_b_statistic": min_b_statistic,
+        "paired": bool(paired),
+        "design": "~pair + group" if paired else "~group",
+        **(
+            {"pairs": [[str(s), str(g)] for s, g in zip(src.columns, tgt.columns)]}
+            if paired
+            else {}
+        ),
+    }
+    return frame
 
 
 def gene_directions_limma(
@@ -708,8 +940,15 @@ def restrict_to_top_changed(
 
         def evidence(reaction_id: str) -> tuple[float, float, str]:
             gene_ids = [g.id for g in model.reactions.get_by_id(reaction_id).genes]
+            # An untested gene (NaN P: filtered by voom, or constant under the t-test)
+            # carries no evidence; left in, min() would keep a leading NaN.
             best = min(
-                (gene_p_values[g] for g in gene_ids if g in gene_p_values), default=1.0
+                (
+                    gene_p_values[g]
+                    for g in gene_ids
+                    if g in gene_p_values and math.isfinite(gene_p_values[g])
+                ),
+                default=1.0,
             )
             return (best, -strength[reaction_id], reaction_id)
 

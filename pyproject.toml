@@ -70,7 +70,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "cmm.app" = ["assets/*.svg"]
 "cmm.reporting" = ["*.R"]
-# The limma bridge script that significance="limma" runs through Rscript.
+# The limma bridge scripts that significance="limma" and "limma_voom" run through Rscript.
 "cmm.omics" = ["*.R"]
 # The bundled Escher map and its provenance/license record ship with the wheel; the map is
 # useless to an installed CMM if it stays behind in the source tree.

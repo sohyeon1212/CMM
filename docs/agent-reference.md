@@ -136,7 +136,7 @@ candidate whose MIQP stops there is scored on its best solution, written with
 `miqp_proven_optimal = 0` and its `miqp_gap` in `transformation_ranking.csv`, counted in
 `ranking_provenance.n_work_limited`, and called out in the report. Other backends ignore it.
 
-`DirectionConfig(significance="ttest"|"limma"|"fold_change", p_value_cutoff=0.05, up_threshold=1.0,
+`DirectionConfig(significance="ttest"|"limma"|"limma_voom"|"fold_change", p_value_cutoff=0.05, up_threshold=1.0,
 down_threshold=1.0, p_adjust="none", min_abs_log2fc=0.0, min_b_statistic=None, paired=False,
 top_n_changed=200, ranking="p_value")`;
 `CandidateConfig(exclude_blocked=True, exclude_essential=True, essential_growth_fraction=0.20,
@@ -193,6 +193,22 @@ the external MOMA baseline is an opt-in cross-check.
   `limma.design` and `limma.pairs` record the design and the column pairs. Valcárcel et al.
   fit the unpaired two-group design, so a paired run deviates from the published test and
   must say so.
+- **`significance="limma_voom"` is limma for raw RNA-seq counts.** RNA-seq needs two files per
+  state: the expression files (TPM or FPKM) still drive the iMAT discretisation, which compares
+  genes within a sample, and `source_counts_path` / `target_counts_path` (top-level config
+  keys) give the raw integer read counts of the same samples, in the same column order, for the
+  test. The counts go through edgeR `DGEList` → `filterByExpr` → `calcNormFactors` (TMM) →
+  `voom` → `lmFit` → `eBayes` via `Rscript` (R with limma **and** edgeR). Genes removed by
+  `filterByExpr` stay in `gene_differential_expression.csv` with `tested = False`, NaN
+  statistics and direction 0. `p_adjust`, `min_abs_log2fc`, `min_b_statistic` and `paired`
+  apply as for limma. Validation refuses limma_voom without both counts paths, counts paths
+  under any other test, and counts that are not non-negative whole numbers; preflight refuses
+  counts whose columns differ from the expression columns. CMM does not detect the platform:
+  preflight `expression_platform` warns when integer-only expression files (raw counts) are
+  given to a test for normalised data, or as the TPM/FPKM iMAT reads. Use `"limma"` for
+  microarray or already normalised log2 data. `direction_construction.limma` adds the edgeR
+  version, the pipeline, genes tested/filtered and the TMM factor range; the counts files are
+  archived as manifest roles `source_counts` / `target_counts`.
   With `transcript_separator` set, identical transcript rows are tested once for every test
   (`n_rows_tested`, `n_rows_merged_as_duplicate_transcripts`; `tested_as` column in
   `03_direction/gene_differential_expression.csv`).
@@ -785,6 +801,13 @@ gene_directions_limma(source, target, *, p_value_cutoff=0.05, p_adjust="none",
                       min_abs_log2fc=0.0, min_b_statistic=None, paired=False,
                       rscript="Rscript")  # -> evidence frame + B, df_total
 limma_status(rscript="Rscript")  # -> {"limma", "R", "rscript"}; raises LimmaUnavailableError
+gene_directions_limma_voom(source_counts, target_counts, *, p_value_cutoff=0.05,
+                           p_adjust="none", min_abs_log2fc=0.0, min_b_statistic=None,
+                           paired=False, rscript="Rscript")
+    # raw integer counts -> filterByExpr, TMM, voom, lmFit, eBayes; evidence frame + B,
+    # df_total, tested (False for genes filterByExpr removed: NaN statistics, direction 0)
+limma_voom_status(rscript="Rscript")  # limma_status() plus "edgeR"
+looks_like_counts(table)  # True when every value is a finite non-negative whole number
 describe_expression_columns(frame)  # -> ExpressionColumns: .samples, .dropped,
                                     #    .identifier_like, .warnings()
 linear_expression(values, scale)          # 2**x for scale="log2"; values as given if "linear"

@@ -104,6 +104,8 @@ from cmm.omics.differential import (
     gene_directions_by_fold_change,
     gene_directions_from_replicates,
     gene_directions_limma,
+    gene_directions_limma_voom,
+    looks_like_counts,
     reaction_directions,
     restrict_to_top_changed,
 )
@@ -305,7 +307,8 @@ _LOG2_PSEUDOCOUNT = 1.0
 
 #: Direction-map tests that need replicate columns and cut on a gene P value; the revert tab
 #: offers them only when both files carry at least two replicates.
-_REPLICATE_TESTS = ("ttest", "limma")
+_REPLICATE_TESTS = ("ttest", "limma", "limma_voom")
+_LIMMA_TESTS = ("limma", "limma_voom")
 
 #: Widest a stage box's input is allowed to grow. The fields are told to fill their column so
 #: that every stage starts at the same x, but the column is as wide as the left panel, and a
@@ -510,6 +513,10 @@ class CmmMainWindow(QMainWindow):
         self._map_background: "np.ndarray | None" = None
         self._revert_source_expression: "pd.DataFrame | None" = None
         self._revert_target_expression: "pd.DataFrame | None" = None
+        # Raw RNA-seq read counts, read only by the limma-voom test; the expression files
+        # above (TPM) still drive the iMAT discretisation.
+        self._revert_source_counts: "pd.DataFrame | None" = None
+        self._revert_target_counts: "pd.DataFrame | None" = None
         # The tab falls back to a fold-change cut on data that cannot carry a replicate test
         # (t-test or limma); this remembers which test it fell back from, so that fallback is
         # told apart from a fold-change run the user asked for and undone when replicates arrive.
@@ -867,6 +874,8 @@ class CmmMainWindow(QMainWindow):
         self._refresh_comparison_templates()  # disable LAD/E-Flux2 until recomputed
         self._revert_source_expression = None
         self._revert_target_expression = None
+        self._revert_source_counts = None
+        self._revert_target_counts = None
         self._revert_last_run = None
         if hasattr(self, "revert_export_btn"):
             self.revert_export_btn.setEnabled(False)
@@ -3119,6 +3128,29 @@ class CmmMainWindow(QMainWindow):
         target_row.addWidget(target_btn)
         target_row.addWidget(self.revert_target_label, 1)
         inputs_form.addRow("Target expression:", target_row)
+
+        # Raw read counts for limma-voom only. RNA-seq needs two files per state: TPM above for
+        # the within-sample iMAT classes, counts here for the between-group test.
+        self.revert_source_counts_label = QLabel("not loaded (limma-voom only)")
+        self.revert_target_counts_label = QLabel("not loaded (limma-voom only)")
+        for role, label, caption in (
+            ("source", self.revert_source_counts_label, "Source counts:"),
+            ("target", self.revert_target_counts_label, "Target counts:"),
+        ):
+            counts_row = QHBoxLayout()
+            counts_btn = QPushButton(f"Load {role} raw counts…")
+            counts_btn.setToolTip(
+                "RNA-seq only: the raw integer read counts (not TPM, FPKM or CPM) of the same "
+                "samples, in the same column order, as the expression file. Read only when "
+                "the significance test is limma-voom."
+            )
+            counts_btn.clicked.connect(
+                lambda _checked=False, r=role: self.load_revert_counts(r)
+            )
+            label.setWordWrap(True)
+            counts_row.addWidget(counts_btn)
+            counts_row.addWidget(label, 1)
+            inputs_form.addRow(caption, counts_row)
         layout.addWidget(inputs_box)
 
         # --- stage 1: source reference state ----------------------------------------------
@@ -3195,6 +3227,9 @@ class CmmMainWindow(QMainWindow):
         self.revert_significance_combo = QComboBox()
         self.revert_significance_combo.addItem("t-test (P value)", "ttest")
         self.revert_significance_combo.addItem("limma (moderated t-test)", "limma")
+        self.revert_significance_combo.addItem(
+            "limma-voom (RNA-seq raw counts)", "limma_voom"
+        )
         self.revert_significance_combo.addItem("fold change", "fold_change")
         self.revert_significance_combo.setToolTip(
             "t-test: Yizhak et al.'s (2013) step 2 — Student's t-test per gene across the "
@@ -3205,6 +3240,10 @@ class CmmMainWindow(QMainWindow):
             "must be installed. It shrinks each gene's variance toward a prior estimated from "
             "every row of the files, so load the whole measured gene set, not only the "
             "model's genes. Needs at least two replicates in each file.\n"
+            "limma-voom: limma for RNA-seq — edgeR filterByExpr and TMM normalisation, then "
+            "voom precision weights, lmFit and eBayes. Tests the raw count files loaded "
+            "above (needs R with limma and edgeR); the expression files (TPM) still set "
+            "the iMAT classes. Use limma for microarray or already-normalised data.\n"
             "fold change: cut on |log2 fold change| of the column means. All a single "
             "measurement per state supports; say so when reporting a result.\n\n"
             "Whichever is used also orders the 'top changed reactions' cut below: smallest "
@@ -4585,7 +4624,7 @@ class CmmMainWindow(QMainWindow):
         finally:
             self._revert_significance_syncing = False
         replicate_test = combo.currentData() in _REPLICATE_TESTS
-        limma = combo.currentData() == "limma"
+        limma = combo.currentData() in ("limma", "limma_voom")
         b_criterion = (
             limma and self.revert_limma_criterion_combo.currentData() == "b_statistic"
         )
@@ -4604,7 +4643,8 @@ class CmmMainWindow(QMainWindow):
         elif can_ttest:
             note = (
                 f"{n_source} source and {n_target} target replicates — the t-test "
-                f"(Yizhak et al.) and limma (Valcárcel et al.) are available."
+                f"(Yizhak et al.) and limma (Valcárcel et al.) are available; "
+                f"limma-voom also needs the raw count files (RNA-seq)."
             )
         else:
             note = (
@@ -4801,6 +4841,43 @@ class CmmMainWindow(QMainWindow):
             f"Loaded {role} expression ({n_genes} genes, {n_replicates} column{plural})."
         )
 
+    def load_revert_counts(self, role: str) -> None:
+        """Load one state's raw RNA-seq read counts for the limma-voom test."""
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Load {role} raw counts",
+            "",
+            "CSV/TSV files (*.csv *.tsv);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            counts = _read_expression_matrix(path, allow_negative=False)
+        except Exception as exc:
+            self.revert_summary.setText(
+                f"Could not read {html.escape(role)} counts: {html.escape(str(exc))}"
+            )
+            return
+        import os
+
+        name = os.path.basename(path)
+        if not looks_like_counts(counts):
+            self.revert_summary.setText(
+                f"<b>{html.escape(name)} is not raw read counts</b> (every value must be a "
+                "non-negative whole number). limma-voom models counts, so TPM, FPKM, CPM "
+                "or log2 values cannot be used."
+            )
+            return
+        caption = f"{name} ({counts.shape[0]} genes x {counts.shape[1]} columns)"
+        if role == "source":
+            self._revert_source_counts = counts
+            self.revert_source_counts_label.setText(caption)
+        else:
+            self._revert_target_counts = counts
+            self.revert_target_counts_label.setText(caption)
+        self.status_label.setText(f"Loaded {role} raw counts ({caption}).")
+
     def run_loaded_revert(self) -> None:
         if (
             self._revert_source_expression is None
@@ -4859,6 +4936,33 @@ class CmmMainWindow(QMainWindow):
             )
             return
 
+        source_counts = self._revert_source_counts
+        target_counts = self._revert_target_counts
+        if significance == "limma_voom":
+            problem = None
+            if source_counts is None or target_counts is None:
+                problem = (
+                    "limma-voom tests raw RNA-seq read counts: load the source and target "
+                    "count files, or choose limma for microarray or normalised data."
+                )
+            else:
+                for role, counts, matrix in (
+                    ("source", source_counts, source_matrix),
+                    ("target", target_counts, target_matrix),
+                ):
+                    if list(counts.columns) != list(matrix.columns):
+                        problem = (
+                            f"The {role} counts and {role} expression must hold the same "
+                            "samples in the same order; the column names differ."
+                        )
+                        break
+            if problem is not None:
+                self.revert_table.setRowCount(0)
+                self._revert_last_run = None
+                self.revert_export_btn.setEnabled(False)
+                self.revert_summary.setText(problem)
+                return
+
         source_log2 = log2_expression(source_matrix, scale, _LOG2_PSEUDOCOUNT)
         target_log2 = log2_expression(target_matrix, scale, _LOG2_PSEUDOCOUNT)
 
@@ -4888,6 +4992,16 @@ class CmmMainWindow(QMainWindow):
                 genes = gene_directions_limma(
                     source_log2,
                     target_log2,
+                    p_value_cutoff=p_value_cutoff,
+                    p_adjust="none" if b_criterion else p_adjust,
+                    min_abs_log2fc=min_abs_log2fc,
+                    min_b_statistic=min_b_statistic if b_criterion else None,
+                )
+            elif significance == "limma_voom":
+                assert source_counts is not None and target_counts is not None
+                genes = gene_directions_limma_voom(
+                    source_counts,
+                    target_counts,
                     p_value_cutoff=p_value_cutoff,
                     p_adjust="none" if b_criterion else p_adjust,
                     min_abs_log2fc=min_abs_log2fc,
@@ -5016,14 +5130,14 @@ class CmmMainWindow(QMainWindow):
                 "significance": significance,
                 "p_value_cutoff": p_value_cutoff
                 if significance in _REPLICATE_TESTS
-                and not (significance == "limma" and b_criterion)
+                and not (significance in _LIMMA_TESTS and b_criterion)
                 else None,
                 "p_adjust": p_adjust
                 if significance in _REPLICATE_TESTS
-                and not (significance == "limma" and b_criterion)
+                and not (significance in _LIMMA_TESTS and b_criterion)
                 else None,
                 "min_b_statistic": min_b_statistic
-                if significance == "limma" and b_criterion
+                if significance in _LIMMA_TESTS and b_criterion
                 else None,
                 "min_abs_log2fc": min_abs_log2fc
                 if significance in _REPLICATE_TESTS
@@ -5041,7 +5155,18 @@ class CmmMainWindow(QMainWindow):
                 "target_replicates": int(target_matrix.shape[1]),
                 "n_changed_reactions": len(direction.nonsteady()),
                 # R and limma versions, so a limma run's direction map can be reproduced.
-                "limma": genes.attrs.get("limma") if significance == "limma" else None,
+                "limma": genes.attrs.get("limma")
+                if significance in _LIMMA_TESTS
+                else None,
+                # Which raw-count tables a limma-voom run tested.
+                "counts_columns": {
+                    "source": [str(c) for c in source_counts.columns],
+                    "target": [str(c) for c in target_counts.columns],
+                }
+                if significance == "limma_voom"
+                and source_counts is not None
+                and target_counts is not None
+                else None,
             },
         }
         self.revert_export_btn.setEnabled(True)
@@ -5112,18 +5237,18 @@ class CmmMainWindow(QMainWindow):
         # method rank differently under a t-test and a fold-change cut — so how it was built
         # is stated with the result rather than left in the controls.
         if significance in _REPLICATE_TESTS:
-            name = (
-                "Student's t-test"
-                if significance == "ttest"
-                else "limma moderated t-test"
-            )
+            name = {
+                "ttest": "Student's t-test",
+                "limma": "limma moderated t-test",
+                "limma_voom": "limma-voom moderated t-test (raw counts, TMM)",
+            }[significance]
             adjusted = " (FDR-adjusted)" if p_adjust == "fdr_bh" else ""
             size = (
                 f" and |log2FC| &ge; {min_abs_log2fc:g}" if min_abs_log2fc > 0 else ""
             )
             cut = (
                 f"B &gt; {min_b_statistic:g}"
-                if significance == "limma" and b_criterion
+                if significance in _LIMMA_TESTS and b_criterion
                 else f"P{adjusted} &lt; {p_value_cutoff:g}"
             )
             test = (

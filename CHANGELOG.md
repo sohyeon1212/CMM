@@ -8,6 +8,19 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Added
 
+- **SC-02 can test RNA-seq counts with limma-voom.** `DirectionConfig(significance="limma_voom")`
+  with the new top-level `source_counts_path` / `target_counts_path` runs edgeR `filterByExpr`
+  and TMM normalisation, then limma `voom`, `lmFit` and `eBayes`, through `Rscript` on the raw
+  read counts, while the expression files (TPM/FPKM) still drive iMAT. Validation requires both
+  counts files for limma_voom and refuses them otherwise; preflight refuses non-integer counts
+  and counts whose sample columns differ from the expression files, and a new
+  `expression_platform` check warns when integer-only (count-like) files are given as
+  expression. The counts are archived as manifest roles `source_counts` / `target_counts`, the
+  summary records the edgeR version, pipeline, genes filtered and TMM factor range, and the
+  report names the pipeline. The GUI's Revert tab offers **limma-voom (RNA-seq raw counts)** with
+  source/target count-file pickers. New public functions: `cmm.omics.gene_directions_limma_voom`,
+  `limma_voom_status`, `looks_like_counts`. Requires Bioconductor `edgeR` beside `limma`.
+
 - **iMAT returns the max-active optimum by default (ADR-0007).** `imat(optimum="max_active")`
   holds the iMAT score at its optimum and re-solves for the most reactions carrying
   |v| >= 0.01, so the context model behind MTA/rMTA's v_ref no longer depends on which optimum
@@ -232,6 +245,11 @@ obsolete internal planning documents are removed from the public source tree.
   is now this function.
 
 ### Fixed
+
+- **The P-ranked top-changed cut ignores untested genes.** `restrict_to_top_changed` took the
+  minimum gene P over a reaction's genes without excluding NaN, so a gene with no test (constant
+  under the t-test, or removed by voom's `filterByExpr`) could put a NaN at the front and
+  disturb the ranking. NaN P values now carry no evidence.
 
 - **Batch MOMA/ROOM screens run with presolve on.** optlang turns solver presolve off by
   default, and on iML1515 that left 8 of 1,065 MOMA-L2 gene-knockout QPs at a non-optimal

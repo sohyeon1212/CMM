@@ -171,6 +171,17 @@ it changes a top-N set only when fewer genes pass than N. With many replicates, 
 `min_abs_log2fc` (Valcárcel et al.'s 20% is 0.263), or the P-ranked set fills with changes too
 small to matter.
 
+**RNA-seq: two files per state.** CMM does not detect the platform; the run states it. A
+microarray (or already normalised log2) study gives one expression file per state and uses
+`significance="limma"` (or `"ttest"`). An RNA-seq study gives a length-normalised table (TPM or
+FPKM) per state as the expression file, because iMAT classes genes against others in the same
+sample, *and* the raw integer read counts of the same samples as `source_counts_path` /
+`target_counts_path` with `significance="limma_voom"`: limma's linear model assumes
+normalised, roughly homoscedastic log values, which voom supplies from counts (TMM
+normalisation, log2 CPM, precision weights). Running plain limma on log2 TPM discards the
+count-dependent variance, and TPM cannot be converted back to counts. Neither paper used
+RNA-seq, so a voom run is a disclosed adaptation of the published test.
+
 The cut is not cosmetic: every changed reaction adds one binary variable to the MIQP, so on a
 genome-scale model it decides whether the run finishes. The run checks the **actual** changed
 count (`changed_set_size` in preflight, `changed_set_in_published_range` in the summary), and

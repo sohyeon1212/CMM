@@ -1062,7 +1062,7 @@ def test_epsilon_defaults_to_the_published_per_reaction_rule():
                     significance="fold_change", ranking="fold_change", p_adjust="fdr_bh"
                 )
             },
-            "significance='ttest' or 'limma' only",
+            "significance='ttest', 'limma' or 'limma_voom' only",
         ),
     ],
 )
@@ -1496,7 +1496,7 @@ def test_limma_b_statistic_criterion_config():
     [
         (
             {"significance": "ttest", "min_b_statistic": 4.25},
-            "significance='limma' only",
+            "significance='limma' or 'limma_voom' only",
         ),
         (
             {"significance": "limma", "min_b_statistic": 4.25, "p_adjust": "fdr_bh"},
@@ -1568,7 +1568,10 @@ def test_paired_limma_config_is_recorded_and_passed(monkeypatch):
 @pytest.mark.parametrize(
     "kwargs, message",
     [
-        ({"significance": "ttest", "paired": True}, "significance='limma' only"),
+        (
+            {"significance": "ttest", "paired": True},
+            "significance='limma' or 'limma_voom' only",
+        ),
         ({"significance": "limma", "paired": "yes"}, "true or false"),
     ],
 )
@@ -1641,3 +1644,206 @@ def test_missing_limma_is_a_workflow_error_not_a_silent_t_test(tmp_path, monkeyp
             _read_expression(tmp_path / "t.csv"),
             DirectionConfig(significance="limma"),
         )
+
+
+# --- limma-voom: TPM for iMAT, raw counts for the test -----------------------
+
+
+def _voom_available() -> bool:
+    from cmm.omics.differential import LimmaUnavailableError, limma_voom_status
+
+    try:
+        limma_voom_status()
+    except LimmaUnavailableError:
+        return False
+    return True
+
+
+def test_limma_voom_config_needs_both_counts_files():
+    voom = DirectionConfig(significance="limma_voom")
+    with pytest.raises(ValueError, match="needs source_counts_path"):
+        _config(direction=voom)
+    with pytest.raises(ValueError, match="needs source_counts_path"):
+        _config(direction=voom, source_counts_path="s_counts.csv")
+    with pytest.raises(ValueError, match="different files"):
+        _config(direction=voom, source_counts_path="c.csv", target_counts_path="c.csv")
+    with pytest.raises(ValueError, match="must not be the expression files"):
+        _config(
+            direction=voom,
+            source_counts_path="source.csv",
+            target_counts_path="t_counts.csv",
+        )
+    # Counts given to a test that never reads them would be silently ignored.
+    with pytest.raises(ValueError, match="read only by significance='limma_voom'"):
+        _config(source_counts_path="s_counts.csv", target_counts_path="t_counts.csv")
+
+    config = _config(
+        direction=DirectionConfig(significance="limma_voom", paired=True),
+        source_counts_path="s_counts.csv",
+        target_counts_path="t_counts.csv",
+    )
+    provenance = config.to_provenance()
+    assert provenance["source_counts"].endswith("s_counts.csv")
+    assert provenance["target_counts"].endswith("t_counts.csv")
+    mapped = TransformationWorkflowConfig.from_mapping(
+        {
+            "model_path": "model.xml",
+            "source_expression_path": "source.csv",
+            "target_expression_path": "target.csv",
+            "source_counts_path": "s_counts.csv",
+            "target_counts_path": "t_counts.csv",
+            "imat_delta": 0.5,
+            "direction": {"significance": "limma_voom"},
+        }
+    )
+    assert mapped.direction.significance == "limma_voom"
+    assert mapped.source_counts_path is not None
+
+
+def test_limma_voom_dispatches_the_counts_not_the_expression(monkeypatch):
+    from cmm.omics import differential
+
+    seen = {}
+
+    def fake_voom(source, target, **kwargs):
+        seen["source"], seen["target"] = source, target
+        frame = differential.gene_directions_from_replicates(
+            np.log2(source + 1.0), np.log2(target + 1.0)
+        )
+        frame.attrs["limma"] = {"pipeline": "voom"}
+        return frame
+
+    monkeypatch.setattr(differential, "gene_directions_limma_voom", fake_voom)
+    tpm = pd.DataFrame(np.full((2, 3), 8.5) + [0.0, 0.1, -0.1], index=["a", "b"])
+    counts = pd.DataFrame([[10, 12, 9], [100, 90, 110]], index=["a", "b"])
+    config = DirectionConfig(significance="limma_voom")
+    with pytest.raises(TransformationWorkflowError, match="counts"):
+        _gene_directions(tpm, tpm + 1.0, config)
+    _gene_directions(
+        tpm, tpm + 1.0, config, source_counts=counts, target_counts=counts * 4
+    )
+    # Raw counts reach voom untransformed; voom does its own log2-CPM.
+    assert seen["source"].equals(counts)
+    assert seen["target"].equals(counts * 4)
+
+
+def _voom_inputs(tmp_path, branched_model):
+    """TPM-like expression for iMAT and matching raw counts with a background for voom."""
+
+    model_path = tmp_path / "model.xml"
+    write_sbml_model(branched_model, str(model_path))
+    genes = [gene.id for gene in branched_model.genes]
+    rng = np.random.default_rng(3)
+    levels = {"g1": 50.0, "g2": 100.0, "g3": 1.0, "g5": 1.0, "gb": 50.0}
+    tpm_source = np.array([levels[g] for g in genes])[:, None] * rng.uniform(
+        0.95, 1.05, (len(genes), 3)
+    )
+    tpm_target = tpm_source.copy()
+    tpm_target[genes.index("g2")] *= 0.01
+    tpm_target[genes.index("g3")] *= 100.0
+    tpm_target[genes.index("g5")] *= 100.0
+    _write_expression(tmp_path / "source.csv", genes, tpm_source)
+    _write_expression(tmp_path / "target.csv", genes, tpm_target)
+    # voom's variance trend needs a gene background; it is in the counts files only.
+    background = [f"bg{k}" for k in range(200)]
+    mu = rng.gamma(2.0, 200.0, size=(200, 1)) * np.ones((1, 3))
+    for side, tpm in (("source", tpm_source), ("target", tpm_target)):
+        model_counts = rng.poisson(tpm * 20.0 + 1.0)
+        bg_counts = rng.negative_binomial(20, 20 / (20 + mu))
+        _write_expression(
+            tmp_path / f"{side}_counts.csv",
+            genes + background,
+            np.vstack([model_counts, bg_counts]),
+        )
+    return model_path
+
+
+def test_counts_must_match_the_expression_samples_and_be_integers(
+    tmp_path, branched_model
+):
+    from cmm.workflows.transformation import _read_counts
+
+    _voom_inputs(tmp_path, branched_model)
+    config = _config(
+        source_expression_path=tmp_path / "source.csv",
+        target_expression_path=tmp_path / "target.csv",
+        source_counts_path=tmp_path / "source_counts.csv",
+        target_counts_path=tmp_path / "target_counts.csv",
+        direction=DirectionConfig(significance="limma_voom"),
+    )
+    source = _read_expression(tmp_path / "source.csv")
+    target = _read_expression(tmp_path / "target.csv")
+    s_counts, t_counts = _read_counts(config, source, target)
+    assert list(s_counts.columns) == list(source.columns)
+    assert len(t_counts) == 205
+
+    swapped = target.rename(columns={"r1": "x1"})
+    with pytest.raises(TransformationWorkflowError, match="same samples"):
+        _read_counts(config, source, swapped)
+    import shutil
+
+    shutil.copy(tmp_path / "source.csv", tmp_path / "tpm_copy.csv")
+    tpm_as_counts = replace(config, source_counts_path=tmp_path / "tpm_copy.csv")
+    with pytest.raises(TransformationWorkflowError, match="not raw read counts"):
+        _read_counts(tpm_as_counts, source, target)
+    assert _read_counts(_config(), source, target) == (None, None)
+
+
+def test_platform_check_flags_counts_given_as_expression(tmp_path, branched_model):
+    from cmm.workflows.transformation import _check_platform
+
+    _voom_inputs(tmp_path, branched_model)
+    tpm = _read_expression(tmp_path / "source.csv")
+    counts = _read_expression(tmp_path / "source_counts.csv")
+    records = []
+
+    def check(name, ok, value, message):
+        records.append((name, ok, message))
+
+    voom = _config(
+        direction=DirectionConfig(significance="limma_voom"),
+        source_counts_path="a.csv",
+        target_counts_path="b.csv",
+    )
+    _check_platform(check, voom, tpm, tpm)
+    _check_platform(check, voom, counts, tpm)  # counts where iMAT wants TPM
+    _check_platform(
+        check, _config(direction=DirectionConfig(significance="limma")), counts, counts
+    )
+    _check_platform(check, _config(), tpm, counts)  # one side only: not flagged
+    assert [ok for _, ok, _ in records] == [True, False, False, True]
+    assert "TPM or FPKM" in records[1][2]
+    assert "limma_voom" in records[2][2]
+
+
+@pytest.mark.requires_miqp
+@pytest.mark.requires_limma
+def test_limma_voom_run_archives_and_validates_the_counts(tmp_path, branched_model):
+    if not _voom_available():
+        pytest.skip("Rscript with Bioconductor limma and edgeR is not installed")
+    from cmm.reporting import validate_transformation_run
+
+    model_path = _voom_inputs(tmp_path, branched_model)
+    config = TransformationWorkflowConfig(
+        imat_delta=0.5,
+        reference_thinning=10,  # sampling speed only; the default is 500
+        model_path=model_path,
+        source_expression_path=tmp_path / "source.csv",
+        target_expression_path=tmp_path / "target.csv",
+        source_counts_path=tmp_path / "source_counts.csv",
+        target_counts_path=tmp_path / "target_counts.csv",
+        output_dir=tmp_path / "run",
+        perturbation="reaction",
+        epsilon=0.01,
+        direction=DirectionConfig(significance="limma_voom", top_n_changed=20),
+        validation=TransformationValidationConfig(enabled=False),
+    )
+    result = run_transformation_target_discovery(config)
+    root = result.run_directory
+    manifest = json.loads((root / "00_manifest.json").read_text())
+    for role in ("source_counts", "target_counts"):
+        archived = root / manifest["artifacts"][role]["path"]
+        assert archived.read_bytes() == (tmp_path / f"{role}.csv").read_bytes()
+    provenance = json.loads((root / "00_provenance.json").read_text())
+    assert "voom" in json.dumps(provenance)
+    assert validate_transformation_run(root).valid

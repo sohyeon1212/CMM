@@ -564,3 +564,117 @@ def test_limma_status_names_a_missing_rscript():
 
     with pytest.raises(LimmaUnavailableError, match="was not found"):
         limma_status("no-such-rscript-cmm")
+
+
+def test_top_changed_cut_ignores_untested_genes_in_the_p_value_ranking():
+    model = _four_reaction_model()
+    lfc = {"g1": -8.0, "g2": -1.0, "g3": -1.0, "g4": -1.0}
+    direction = reaction_directions(model, {g: -1 for g in lfc})
+    # g1 was never tested (NaN P, e.g. removed by voom's filterByExpr): it carries no evidence
+    # and must rank last, not be carried to the front by a NaN comparison.
+    p_values = {"g1": float("nan"), "g2": 0.01, "g3": 0.02, "g4": 0.03}
+    cut = restrict_to_top_changed(model, direction, lfc, 2, gene_p_values=p_values)
+    assert cut.nonsteady() == {"R2", "R3"}
+
+
+# --- limma-voom (raw RNA-seq counts; edgeR + limma via Rscript) ---------------
+
+
+def _voom_available() -> bool:
+    from cmm.omics.differential import LimmaUnavailableError, limma_voom_status
+
+    try:
+        limma_voom_status()
+    except LimmaUnavailableError:
+        return False
+    return True
+
+
+def requires_limma_voom(test):
+    """Skipped where R, limma or edgeR is absent."""
+
+    skip = pytest.mark.skipif(
+        not _voom_available(),
+        reason="Rscript with Bioconductor limma and edgeR is not installed",
+    )
+    return pytest.mark.requires_limma(skip(test))
+
+
+def _voom_counts():
+    """300 genes x 6 negative-binomial libraries; "up" 4x and "down" 1/4x in the target."""
+
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(11)
+    mu = rng.gamma(2.0, 100.0, size=(300, 1)) * np.ones((1, 6))
+    mu[0, 3:] *= 4.0
+    mu[1, 3:] /= 4.0
+    mu[2:12, :] = 0.2  # barely expressed: filterByExpr removes these ten
+    lib = np.array([1.0, 1.3, 0.8, 1.1, 0.9, 1.2])
+    values = rng.negative_binomial(10, 10 / (10 + mu * lib))
+    index = ["up", "down", *[f"g{k}" for k in range(298)]]
+    source = pd.DataFrame(values[:, :3], index=index, columns=["s1", "s2", "s3"])
+    target = pd.DataFrame(values[:, 3:], index=index, columns=["t1", "t2", "t3"])
+    return source, target
+
+
+def test_looks_like_counts_accepts_only_non_negative_whole_numbers():
+    import pandas as pd
+
+    from cmm.omics.differential import looks_like_counts
+
+    assert looks_like_counts(pd.DataFrame({"a": [0, 3, 12], "b": [1.0, 0.0, 7.0]}))
+    assert not looks_like_counts(pd.DataFrame({"a": [0.5, 3.0]}))  # TPM-like
+    assert not looks_like_counts(pd.DataFrame({"a": [-1, 3]}))  # log2-like
+    assert not looks_like_counts(pd.DataFrame({"a": [0, 0]}))  # nothing measured
+    assert not looks_like_counts(pd.DataFrame({"a": [1.0, float("nan")]}))
+
+
+def test_limma_voom_refuses_values_that_are_not_counts():
+    from cmm.omics.differential import gene_directions_limma_voom
+
+    source, target = _voom_counts()
+    with pytest.raises(ValueError, match="raw read counts"):
+        gene_directions_limma_voom(source + 0.5, target)
+
+
+@requires_limma_voom
+def test_limma_voom_returns_the_packages_own_statistics():
+    from cmm.omics.differential import gene_directions_limma_voom
+
+    source, target = _voom_counts()
+    frame = gene_directions_limma_voom(source, target, p_adjust="fdr_bh")
+    # Reference values from a direct limma 3.58.1 / edgeR 4.0.16 session (DGEList,
+    # filterByExpr, calcNormFactors, voom, lmFit, eBayes, topTable BH) on the same counts.
+    assert frame.loc["up", "log2_fold_change"] == pytest.approx(1.457523, abs=1e-5)
+    assert frame.loc["up", "t_statistic"] == pytest.approx(3.904863, abs=1e-5)
+    assert frame.loc["up", "p_value"] == pytest.approx(2.777141e-04, rel=1e-5)
+    assert frame.loc["up", "p_adjusted"] == pytest.approx(0.040268547, rel=1e-5)
+    assert frame.loc["down", "t_statistic"] == pytest.approx(-5.168758, abs=1e-5)
+    assert frame.loc["down", "B"] == pytest.approx(4.2052402, abs=1e-5)
+    assert frame.loc["up", "direction"] == 1 and frame.loc["down", "direction"] == -1
+    # Filtered genes stay in the frame, untested and never significant.
+    assert not frame.loc["g0", "tested"] and frame.loc["g0", "direction"] == 0
+    assert not frame.loc["g0", "significant"]
+    info = frame.attrs["limma"]
+    assert info["n_genes_given"] == 300
+    assert info["n_genes_tested"] == 290 and info["n_genes_filtered"] == 10
+    assert info["df_prior"] == pytest.approx(47.05344, abs=1e-4)
+    assert info["tmm_factor_range"] == pytest.approx([0.9885145, 1.0162566], abs=1e-6)
+    assert "voom" in info["pipeline"] and info["edgeR"]
+    assert info["design"] == "~group" and info["paired"] is False
+
+
+@requires_limma_voom
+def test_limma_voom_b_criterion_and_paired_design_are_recorded():
+    from cmm.omics.differential import gene_directions_limma_voom
+
+    source, target = _voom_counts()
+    strict = gene_directions_limma_voom(source, target, min_b_statistic=1.0)
+    assert strict.loc["down", "direction"] == -1  # B 4.21
+    assert strict.loc["up", "direction"] == 0  # B 0.31
+    assert strict.attrs["limma"]["criterion"] == "B"
+    paired = gene_directions_limma_voom(source, target, paired=True)
+    assert paired.attrs["limma"]["design"] == "~pair + group"
+    assert paired.attrs["limma"]["pairs"] == [["s1", "t1"], ["s2", "t2"], ["s3", "t3"]]

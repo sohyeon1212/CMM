@@ -24,6 +24,7 @@ These are **facts — inspect, never ask**:
 | Whether the solver supports MIQP | `cmm.core.solvers` |
 | How many replicates each expression file carries | the file's column count; check the column names and drop any identifier column (e.g. Entrez) before the run |
 | Whether the files are linear or log2 (`expression_scale`) | the values: negatives or a ~0–20 range mean log2 |
+| Whether a file holds only non-negative whole numbers (raw-count-like) | `cmm.omics.looks_like_counts`; preflight `expression_platform` records it |
 | How many reactions the direction stage labels changed | a dry run of the direction stage |
 | How many of the model's genes the expression covers | intersecting the two id sets |
 | Whether the model grows under an already-known condition | one LP |
@@ -56,6 +57,26 @@ Frame it as the scientific question, not as file assignment:
 > Are you asking *which perturbation would produce* state B from state A, or *which
 > perturbation would revert* state A back to state B? The first makes A the source; the second
 > makes B the target.
+
+### 2a. Measurement platform — microarray or RNA-seq
+
+CMM does not detect the platform, and the number and kind of files depend on it, so settle it
+once per study unless the user or the data's own documentation (GEO series type, the paper's
+methods) already states it. Inspection narrows it but cannot decide it: integer-only files are
+raw RNA-seq counts, but a non-integer file can be microarray intensities or RNA-seq TPM.
+
+- **Microarray, or already normalised log2 data:** one expression file per state;
+  `significance="limma"` (Valcárcel et al.) or `"ttest"` (Yizhak et al.).
+- **RNA-seq (Recommended route for count data):** two files per state — a TPM (or FPKM) table
+  as `source/target_expression_path` for iMAT, which compares genes within a sample, and the
+  raw integer read counts of the same samples in the same column order as
+  `source/target_counts_path`, with `significance="limma_voom"`. State that neither paper
+  used RNA-seq, so voom is a disclosed adaptation of the published limma test.
+
+When an RNA-seq user has only counts, ask for TPM (or the gene lengths to compute it, e.g. the
+annotation GTF used for quantification) rather than giving counts to iMAT. When they have only
+TPM, counts cannot be recovered from it: ask for the counts, or, if they are unavailable, offer
+`"limma"` on log2(TPM + 1) as a labelled approximation that ignores count-dependent variance.
 
 ### 3. One coherent condition
 
@@ -143,6 +164,7 @@ These are not questions. Explain what is missing and stop.
 | The model does not grow under the stated condition | every downstream flux state is meaningless |
 | No reaction is labelled as changed | the threshold or the data, not the method |
 | Both files carry one measurement per gene and the user wants the published protocol | the t-test needs replicates |
+| `limma_voom` requested but the counts files hold non-integers, or their sample columns differ from the expression files | voom models raw counts of the same samples; preflight refuses both |
 
 ## Confirm before running
 
@@ -154,6 +176,8 @@ Present the resolved definition and obtain explicit confirmation. Include, in wo
   papers' reference state;
 - the method and its cost;
 - the expression scale that was inspected;
+- the platform and files: microarray (one file per state) or RNA-seq (TPM for iMAT plus raw
+  counts for limma-voom), and the significance test;
 - ε: per reaction from the 2,000 samples behind v_ref (default), or the chosen number;
 - the changed-set count, if question 6 was asked.
 

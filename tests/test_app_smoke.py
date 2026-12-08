@@ -558,6 +558,92 @@ def test_revert_tab_runs_replicates_through_limma(app, tmp_path):
     assert settings["limma"]["limma"]
 
 
+def _voom_counts_frame(expression, seed):
+    """Raw counts for the demo genes plus a 200-gene background voom's trend needs."""
+
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    genes = list(expression)
+    model_counts = rng.poisson(
+        np.array([expression[g] for g in genes])[:, None] * 20 + 1, (len(genes), 3)
+    )
+    mu = rng.gamma(2.0, 200.0, size=(200, 1)) * np.ones((1, 3))
+    background = rng.negative_binomial(20, 20 / (20 + mu))
+    return pd.DataFrame(
+        np.vstack([model_counts, background]),
+        index=genes + [f"bg{k}" for k in range(200)],
+        columns=["rep1", "rep2", "rep3"],
+    )
+
+
+def test_revert_limma_voom_needs_the_count_files(app, tmp_path):
+    window = CmmMainWindow(build_demo_model())
+    combo = window.revert_significance_combo
+    voom = combo.findData("limma_voom")
+    assert voom >= 0
+    source = _write_replicates(
+        tmp_path / "s.csv", SOURCE_EXPRESSION, [-0.02, 0.0, 0.03]
+    )
+    target = _write_replicates(
+        tmp_path / "t.csv", TARGET_EXPRESSION, [-0.03, 0.0, 0.02]
+    )
+    window._revert_source_expression = _read_expression_matrix(str(source))
+    window._revert_target_expression = _read_expression_matrix(str(target))
+    window._update_revert_run_state()
+    combo.setCurrentIndex(voom)
+    # voom is a limma test: the criterion and the P controls apply.
+    assert window.revert_limma_criterion_combo.isEnabled()
+    assert window.revert_p_value_spin.isEnabled()
+
+    window.run_loaded_revert()
+    assert "load the source and target count files" in window.revert_summary.text()
+    assert window._revert_last_run is None
+
+    counts = _voom_counts_frame(SOURCE_EXPRESSION, 1)
+    window._revert_source_counts = counts.rename(columns={"rep1": "other"})
+    window._revert_target_counts = counts
+    window.run_loaded_revert()
+    assert "same samples in the same order" in window.revert_summary.text()
+
+
+@pytest.mark.requires_miqp
+@pytest.mark.requires_limma
+@pytest.mark.skipif(
+    not _limma_available(), reason="Rscript with Bioconductor limma is not installed"
+)
+def test_revert_tab_runs_counts_through_limma_voom(app, tmp_path):
+    from cmm.omics.differential import LimmaUnavailableError, limma_voom_status
+
+    try:
+        limma_voom_status()
+    except LimmaUnavailableError:
+        pytest.skip("Bioconductor edgeR is not installed")
+    window = CmmMainWindow(build_demo_model())
+    source = _write_replicates(
+        tmp_path / "s.csv", SOURCE_EXPRESSION, [-0.02, 0.0, 0.03]
+    )
+    target = _write_replicates(
+        tmp_path / "t.csv", TARGET_EXPRESSION, [-0.03, 0.0, 0.02]
+    )
+    window._revert_source_expression = _read_expression_matrix(str(source))
+    window._revert_target_expression = _read_expression_matrix(str(target))
+    window._revert_source_counts = _voom_counts_frame(SOURCE_EXPRESSION, 1)
+    window._revert_target_counts = _voom_counts_frame(TARGET_EXPRESSION, 2)
+    window._update_revert_run_state()
+    combo = window.revert_significance_combo
+    combo.setCurrentIndex(combo.findData("limma_voom"))
+
+    window.run_loaded_revert()
+    summary = window.revert_summary.text()
+    assert "limma-voom" in summary, summary
+    settings = window._revert_last_run["settings"]
+    assert settings["significance"] == "limma_voom"
+    assert "voom" in settings["limma"]["pipeline"]
+    assert settings["counts_columns"]["source"] == ["rep1", "rep2", "rep3"]
+
+
 @pytest.mark.requires_miqp
 def test_revert_tab_runs_replicates_through_the_ttest(app, tmp_path):
     window = CmmMainWindow(build_demo_model())

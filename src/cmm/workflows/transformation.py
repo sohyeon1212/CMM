@@ -53,9 +53,11 @@ if TYPE_CHECKING:  # heavy imports stay out of module import time
 
     from cmm.omics.expression import ExpressionScale
 
-SignificanceTest = Literal["ttest", "limma", "fold_change"]
+SignificanceTest = Literal["ttest", "limma", "limma_voom", "fold_change"]
 #: Tests that produce a P value per gene, so p_adjust, min_abs_log2fc and P ranking apply.
-P_VALUE_TESTS = ("ttest", "limma")
+P_VALUE_TESTS = ("ttest", "limma", "limma_voom")
+#: limma models, which share the B statistic and the paired design.
+LIMMA_TESTS = ("limma", "limma_voom")
 TransformationMethod = Literal["mta", "rmta"]
 PerturbationLevel = Literal["gene", "reaction"]
 ChangedRanking = Literal["p_value", "fold_change"]
@@ -144,7 +146,9 @@ class DirectionConfig:
 
     #: ``"ttest"`` is Yizhak et al.'s Student's t-test; ``"limma"`` is the moderated t-test
     #: Valcárcel et al. (2019) used for every rMTA data set, run by the Bioconductor package
-    #: through Rscript; ``"fold_change"`` is the cut for single-measurement data.
+    #: through Rscript; ``"limma_voom"`` is limma's pipeline for RNA-seq read counts (edgeR
+    #: TMM normalisation, voom weights), and reads the workflow's ``source_counts_path`` and
+    #: ``target_counts_path``; ``"fold_change"`` is the cut for single-measurement data.
     significance: SignificanceTest = "ttest"
     p_value_cutoff: float = 0.05  # paper: P < 0.05
     up_threshold: float = 1.0  # used only when significance="fold_change"
@@ -171,26 +175,31 @@ class DirectionConfig:
     ranking: ChangedRanking = "p_value"
 
     def validate(self) -> None:
-        if self.significance not in ("ttest", "limma", "fold_change"):
-            raise ValueError("significance must be 'ttest', 'limma' or 'fold_change'")
+        if self.significance not in ("ttest", "limma", "limma_voom", "fold_change"):
+            raise ValueError(
+                "significance must be 'ttest', 'limma', 'limma_voom' or 'fold_change'"
+            )
         if not 0.0 < self.p_value_cutoff <= 1.0:
             raise ValueError("p_value_cutoff must be in (0, 1]")
         if self.p_adjust not in ("none", "fdr_bh"):
             raise ValueError("p_adjust must be 'none' or 'fdr_bh'")
         if self.p_adjust != "none" and self.significance not in P_VALUE_TESTS:
-            raise ValueError("p_adjust applies to significance='ttest' or 'limma' only")
+            raise ValueError(
+                "p_adjust applies to significance='ttest', 'limma' or 'limma_voom' only"
+            )
         if self.min_abs_log2fc < 0:
             raise ValueError("min_abs_log2fc must be non-negative")
         if self.min_abs_log2fc > 0 and self.significance not in P_VALUE_TESTS:
             raise ValueError(
-                "min_abs_log2fc applies to significance='ttest' or 'limma'; a fold-change run "
+                "min_abs_log2fc applies to a P-value test (ttest, limma, limma_voom); a "
+                "fold-change run "
                 "already cuts on up_threshold/down_threshold"
             )
         if self.min_b_statistic is not None:
-            if self.significance != "limma":
+            if self.significance not in LIMMA_TESTS:
                 raise ValueError(
-                    "min_b_statistic applies to significance='limma' only; the B statistic "
-                    "is limma's"
+                    "min_b_statistic applies to significance='limma' or 'limma_voom' only; "
+                    "the B statistic is limma's"
                 )
             if isinstance(self.min_b_statistic, bool) or not math.isfinite(
                 float(self.min_b_statistic)
@@ -203,10 +212,10 @@ class DirectionConfig:
                 )
         if not isinstance(self.paired, bool):
             raise ValueError("paired must be true or false")
-        if self.paired and self.significance != "limma":
+        if self.paired and self.significance not in LIMMA_TESTS:
             raise ValueError(
-                "paired applies to significance='limma' only; the paired design is a limma "
-                "model (~pair + group)"
+                "paired applies to significance='limma' or 'limma_voom' only; the paired "
+                "design is a limma model (~pair + group)"
             )
         if self.up_threshold < 0 or self.down_threshold < 0:
             raise ValueError("fold-change thresholds must be non-negative")
@@ -214,7 +223,8 @@ class DirectionConfig:
             raise ValueError("top_n_changed must be None or at least 1")
         if self.ranking == "p_value" and self.significance not in P_VALUE_TESTS:
             raise ValueError(
-                "ranking='p_value' needs significance='ttest' or 'limma'; a fold-change run "
+                "ranking='p_value' needs a P-value test (ttest, limma, limma_voom); a "
+                "fold-change run "
                 "has no P values to rank on"
             )
 
@@ -277,6 +287,12 @@ class TransformationWorkflowConfig:
     source_expression_path: str | Path
     target_expression_path: str | Path
     output_dir: str | Path | None = None
+    #: RNA-seq only: raw read counts for the same samples as the expression files (same
+    #: column names, same order), used by ``direction.significance="limma_voom"`` and by
+    #: nothing else. The expression files then hold a length-normalised measure (TPM or
+    #: FPKM) for the iMAT discretisation, which compares genes within a sample.
+    source_counts_path: str | Path | None = None
+    target_counts_path: str | Path | None = None
     solver: str | None = None
     medium: Medium | str | None = None
     condition: Condition | None = None
@@ -350,6 +366,9 @@ class TransformationWorkflowConfig:
             object.__setattr__(
                 self, "gene_annotation_path", Path(self.gene_annotation_path)
             )
+        for name in ("source_counts_path", "target_counts_path"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, Path(getattr(self, name)))
         self.validate()
 
     def validate(self) -> None:
@@ -360,6 +379,26 @@ class TransformationWorkflowConfig:
             raise ValueError(
                 "source and target expression must be different files; the transformation "
                 "from a state to itself is not defined"
+            )
+        counts = (self.source_counts_path, self.target_counts_path)
+        if self.direction.significance == "limma_voom":
+            if any(path is None or not str(path) for path in counts):
+                raise ValueError(
+                    "significance='limma_voom' needs source_counts_path and "
+                    "target_counts_path: raw RNA-seq read counts for the same samples as the "
+                    "expression files"
+                )
+            if self.source_counts_path == self.target_counts_path:
+                raise ValueError("source and target counts must be different files")
+            if set(counts) & {self.source_expression_path, self.target_expression_path}:
+                raise ValueError(
+                    "the counts files must not be the expression files: voom reads raw "
+                    "counts, iMAT reads a length-normalised measure (TPM or FPKM)"
+                )
+        elif any(path is not None for path in counts):
+            raise ValueError(
+                "source_counts_path and target_counts_path are read only by "
+                "significance='limma_voom'; remove them or select limma_voom"
             )
         if self.imat_delta is None:
             raise ValueError(
@@ -462,6 +501,12 @@ class TransformationWorkflowConfig:
             "model_path": str(self.model_path),
             "source_expression": str(self.source_expression_path),
             "target_expression": str(self.target_expression_path),
+            "source_counts": str(self.source_counts_path)
+            if self.source_counts_path is not None
+            else None,
+            "target_counts": str(self.target_counts_path)
+            if self.target_counts_path is not None
+            else None,
             "reference_method": "imat",
             "expression_scale": self.expression_scale,
             "imat_delta": self.imat_delta,
@@ -476,7 +521,9 @@ class TransformationWorkflowConfig:
             "reference_thinning": self.reference_thinning,
             "reference_seed": self.reference_seed,
             "reference_sampler": "optgp (COBRApy), one seeded chain",
-            "direction_transform": "value"
+            "direction_transform": "voom (TMM-normalised log2 CPM with precision weights)"
+            if self.direction.significance == "limma_voom"
+            else "value"
             if self.expression_scale == "log2"
             else "log2(value + pseudocount)",
             "direction_pseudocount": _EXPRESSION_PSEUDOCOUNT,
@@ -537,6 +584,8 @@ class TransformationWorkflowConfig:
             "model_path",
             "source_expression_path",
             "target_expression_path",
+            "source_counts_path",
+            "target_counts_path",
             "output_dir",
             "gene_annotation_path",
         ):
@@ -795,6 +844,85 @@ def _check_expression_scale(check, role, table, scale):
     check(f"{role}_expression_scale", ok, value, message)
 
 
+def _read_counts(
+    config: TransformationWorkflowConfig,
+    source_expression: "pd.DataFrame",
+    target_expression: "pd.DataFrame",
+) -> tuple["pd.DataFrame | None", "pd.DataFrame | None"]:
+    """Read the RNA-seq count files limma-voom tests, checked against the expression files.
+
+    The counts and the expression files describe the same samples, so their sample columns
+    must match by name and order: a mismatch would test one set of samples and discretise
+    another. Values must be raw read counts.
+    """
+
+    from cmm.omics.differential import looks_like_counts
+
+    if config.direction.significance != "limma_voom":
+        return None, None
+    assert config.source_counts_path is not None  # validate() requires both
+    assert config.target_counts_path is not None
+    tables = []
+    for role, path, expression in (
+        ("source", Path(config.source_counts_path), source_expression),
+        ("target", Path(config.target_counts_path), target_expression),
+    ):
+        counts = _read_expression(path, "linear")
+        if list(counts.columns) != list(expression.columns):
+            raise TransformationWorkflowError(
+                f"{role} counts ({path.name}) and {role} expression must hold the same "
+                f"samples in the same order; counts columns {list(counts.columns)}, "
+                f"expression columns {list(expression.columns)}"
+            )
+        if not looks_like_counts(counts):
+            raise TransformationWorkflowError(
+                f"{path.name} is not raw read counts (non-negative whole numbers); "
+                "limma_voom models counts, so TPM, FPKM, CPM or log2 values cannot be used"
+            )
+        tables.append(counts)
+    return tables[0], tables[1]
+
+
+def _check_platform(check, config, source_expression, target_expression):
+    """Warn when the files look like the wrong kind of data for the chosen test.
+
+    CMM does not detect the platform; the run states it through ``significance``. Raw counts
+    are recognisable (every value a non-negative whole number), so the two likely mistakes are
+    flagged: raw counts given to a test for normalised expression, and raw counts given as the
+    expression the iMAT discretisation reads.
+    """
+
+    from cmm.omics.differential import looks_like_counts
+
+    integer_like = {
+        role: looks_like_counts(table)
+        for role, table in (
+            ("source", source_expression),
+            ("target", target_expression),
+        )
+    }
+    voom = config.direction.significance == "limma_voom"
+    if voom:
+        ok = not any(integer_like.values())
+        message = (
+            "the expression files are not raw counts, consistent with TPM/FPKM for iMAT"
+            if ok
+            else "the expression files hold only whole numbers, which looks like raw read "
+            "counts; iMAT compares genes within a sample, so give it a length-normalised "
+            "measure (TPM or FPKM) and keep the raw counts in source/target_counts_path"
+        )
+    else:
+        ok = not all(integer_like.values())
+        message = (
+            "the expression files are not raw counts"
+            if ok
+            else "both expression files hold only whole numbers, which looks like raw RNA-seq "
+            "read counts; for counts use significance='limma_voom' with "
+            "source/target_counts_path, and give iMAT TPM or FPKM"
+        )
+    check("expression_platform", ok, {"integer_valued": integer_like}, message)
+
+
 def _imat_state(model, expression, model_genes, config, role):
     """Discretise one state's expression and build its iMAT reference state.
 
@@ -883,8 +1011,14 @@ def _gene_directions(
     config: DirectionConfig,
     scale: "ExpressionScale" = "linear",
     transcript_separator: str | None = None,
+    *,
+    source_counts: "pd.DataFrame | None" = None,
+    target_counts: "pd.DataFrame | None" = None,
 ) -> "pd.DataFrame":
     """Compare expression in log2 space, whichever scale the files are stored on.
+
+    ``significance="limma_voom"`` tests ``source_counts``/``target_counts`` (raw RNA-seq
+    counts) instead; voom does its own normalisation and log transform.
 
     Duplicate transcript rows are tested once (:func:`_collapse_duplicate_transcripts`) and the
     result is copied back to every original row, so the returned frame is still keyed by the
@@ -896,11 +1030,20 @@ def _gene_directions(
         gene_directions_by_fold_change,
         gene_directions_from_replicates,
         gene_directions_limma,
+        gene_directions_limma_voom,
     )
     from cmm.omics.expression import log2_expression
 
-    source_log2 = log2_expression(source, scale, _EXPRESSION_PSEUDOCOUNT)
-    target_log2 = log2_expression(target, scale, _EXPRESSION_PSEUDOCOUNT)
+    if config.significance == "limma_voom":
+        if source_counts is None or target_counts is None:
+            raise TransformationWorkflowError(
+                "significance='limma_voom' needs the source and target counts"
+            )
+        # Counts are tested as given: voom normalises and log-transforms them itself.
+        source_log2, target_log2 = source_counts, target_counts
+    else:
+        source_log2 = log2_expression(source, scale, _EXPRESSION_PSEUDOCOUNT)
+        target_log2 = log2_expression(target, scale, _EXPRESSION_PSEUDOCOUNT)
     source_log2, target_log2, tested_as = _collapse_duplicate_transcripts(
         source_log2, target_log2, transcript_separator
     )
@@ -915,6 +1058,16 @@ def _gene_directions(
             )
         elif config.significance == "limma":
             tested = gene_directions_limma(
+                source_log2,
+                target_log2,
+                p_value_cutoff=config.p_value_cutoff,
+                p_adjust=config.p_adjust,
+                min_abs_log2fc=config.min_abs_log2fc,
+                min_b_statistic=config.min_b_statistic,
+                paired=config.paired,
+            )
+        elif config.significance == "limma_voom":
+            tested = gene_directions_limma_voom(
                 source_log2,
                 target_log2,
                 p_value_cutoff=config.p_value_cutoff,
@@ -1024,20 +1177,28 @@ def run_transformation_target_discovery(
     solvers.require(
         "MIQP", model.solver.interface, feature=f"published {config.method.upper()}"
     )
-    if config.direction.significance == "limma":
+    if config.direction.significance in LIMMA_TESTS:
         # A stop, like the MIQP gate: the test runs after the expensive reference stage, and
         # substituting the ordinary t-test would change the changed set.
-        from cmm.omics.differential import LimmaUnavailableError, limma_status
+        from cmm.omics.differential import (
+            LimmaUnavailableError,
+            limma_status,
+            limma_voom_status,
+        )
 
+        voom = config.direction.significance == "limma_voom"
         try:
-            limma_versions = limma_status()
+            limma_versions = limma_voom_status() if voom else limma_status()
         except LimmaUnavailableError as error:
             raise TransformationWorkflowError(str(error)) from error
         check(
             "limma_available",
             True,
             limma_versions,
-            "significance='limma' calls the Bioconductor limma package through Rscript",
+            "significance='limma_voom' calls the Bioconductor limma and edgeR packages "
+            "through Rscript"
+            if voom
+            else "significance='limma' calls the Bioconductor limma package through Rscript",
         )
 
     source_expression = _read_expression(
@@ -1046,6 +1207,10 @@ def run_transformation_target_discovery(
     target_expression = _read_expression(
         Path(config.target_expression_path), config.expression_scale
     )
+    source_counts, target_counts = _read_counts(
+        config, source_expression, target_expression
+    )
+    _check_platform(check, config, source_expression, target_expression)
     check(
         "replicates",
         min(source_expression.shape[1], target_expression.shape[1]) >= 2,
@@ -1182,6 +1347,8 @@ def run_transformation_target_discovery(
             config.direction,
             config.expression_scale,
             config.transcript_separator,
+            source_counts=source_counts,
+            target_counts=target_counts,
         )
         gene_dirs = {gene: int(value) for gene, value in genes["direction"].items()}
         direction = reaction_directions(model, gene_dirs, reference=reference)
@@ -1758,7 +1925,10 @@ def _export(
         for field, path in (
             ("source_expression_path", config.source_expression_path),
             ("target_expression_path", config.target_expression_path),
+            ("source_counts_path", config.source_counts_path),
+            ("target_counts_path", config.target_counts_path),
         )
+        if path is not None
     }
     annotation_bytes = (
         Path(config.gene_annotation_path).read_bytes()

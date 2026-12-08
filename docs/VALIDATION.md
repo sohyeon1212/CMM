@@ -473,6 +473,19 @@ a missing limma is a workflow error rather than a silent t-test. With `transcrip
 set, identical transcript rows of one gene are tested once and copied back
 (`test_transformation_workflow.py`).
 
+For RNA-seq, `gene_directions_limma_voom` (`significance="limma_voom"`) runs limma on raw read
+counts through edgeR and voom (`DGEList`, `filterByExpr`, TMM `calcNormFactors`, `voom`,
+`lmFit`, `eBayes`) and returns the packages' statistics unchanged. Neither paper used RNA-seq
+counts (both analysed microarrays), so this is the standard limma route for count data, not a
+step of either published protocol, and a run using it must say so. `test_differential.py`
+checks log2FC, moderated t, P, BH-adjusted P, B, the prior df, the TMM factor range and the
+filterByExpr count against a direct limma 3.58.1 / edgeR 4.0.16 session on a fixed
+negative-binomial matrix, that non-integer input is refused, and that filtered genes stay as
+untested rows. `restrict_to_top_changed` ignores NaN P values (untested genes) when ranking.
+`test_transformation_workflow.py` checks the counts-path validation, the sample-column match,
+the `expression_platform` warning, that raw counts (not log2 expression) reach voom, and that a
+full run archives and validates both counts files.
+
 The published significance test of Yizhak et al. is a Student's t-test over replicates,
 implemented as `gene_directions_from_replicates`. It is what the SC-02 workflow and the GUI's Revert
 Metabolism tab run whenever both expression files carry at least two replicate columns. Data

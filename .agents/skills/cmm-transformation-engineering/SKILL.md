@@ -153,6 +153,14 @@ When the user says the samples are matched (source replicate k and target replic
 the same donor, patient or batch) and asks for a paired test, set `direction.paired=true`
 (limma only). Pairing is by column position, so do not reorder the columns. Never pair on
 your own initiative.
+For RNA-seq, confirm the platform first (interview step 2a): CMM cannot detect it. Give iMAT a
+TPM/FPKM table as the expression file and the raw integer read counts of the same samples, in
+the same column order, as `source_counts_path` / `target_counts_path` with
+`direction.significance="limma_voom"` (edgeR filterByExpr + TMM, then voom, lmFit, eBayes;
+needs R with limma and edgeR). Never give counts to iMAT or log2 TPM to voom. Preflight
+`expression_platform` warns when integer-only files are used as expression; treat that warning
+as a stop to re-check the files, not as noise. Report voom as an adaptation: neither paper used
+RNA-seq.
 Fall back to a fold-change cut only for
 single-measurement data, and say that the published test was not applied.
 

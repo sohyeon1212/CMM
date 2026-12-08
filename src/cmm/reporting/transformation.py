@@ -910,11 +910,30 @@ def _compose(
                         {
                             "setting": "limma (Bioconductor, via Rscript)",
                             "value": f"limma {direction['limma'].get('limma')}, "
-                            f"R {direction['limma'].get('R')}; prior df "
+                            + (
+                                f"edgeR {direction['limma'].get('edgeR')}, "
+                                if direction["limma"].get("edgeR")
+                                else ""
+                            )
+                            + f"R {direction['limma'].get('R')}; prior df "
                             f"{_number(direction['limma'].get('df_prior'))}",
                         }
                     ]
                     if isinstance(direction.get("limma"), dict)
+                    else []
+                ),
+                *(
+                    [
+                        {
+                            "setting": "limma-voom pipeline (raw RNA-seq counts)",
+                            "value": f"{direction['limma'].get('pipeline')}; "
+                            f"{direction['limma'].get('n_genes_tested')} genes tested, "
+                            f"{direction['limma'].get('n_genes_filtered')} removed by "
+                            "filterByExpr",
+                        }
+                    ]
+                    if isinstance(direction.get("limma"), dict)
+                    and direction["limma"].get("pipeline")
                     else []
                 ),
                 {
@@ -1343,6 +1362,8 @@ _OPTIONAL_ROLES: Mapping[str, tuple[str, ...]] = {
     "imat_reference_pattern": ("reaction_id", "expression_state", "activity", "v_ref"),
     "reaction_epsilons": ("reaction_id", "epsilon"),
     "gene_annotation": (),
+    "source_counts": (),
+    "target_counts": (),
     "knockout_mechanism": (
         "rank",
         "target_id",
@@ -1509,6 +1530,10 @@ def _check_reproduction_inputs(
         # Optional, but once a run names one it is an input like any other.
         if config.get("gene_annotation_path") is not None:
             inputs.append(("gene_annotation_path", "gene_annotation"))
+        # The raw-count tables a limma-voom run tested.
+        for side in ("source", "target"):
+            if config.get(f"{side}_counts_path") is not None:
+                inputs.append((f"{side}_counts_path", f"{side}_counts"))
         for field, input_role in inputs:
             value = config.get(field)
             if (
