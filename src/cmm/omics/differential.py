@@ -915,7 +915,11 @@ def restrict_to_top_changed(
     of the paper's gene-level test, with |log2FC| breaking ties. Whichever was used is
     recorded in the returned map's metadata.
 
-    Ties in strength are broken on reaction id so the retained set is reproducible.
+    The cut is made on the score, not on the position: a reaction is kept when it scores at
+    least as well as the reaction at position ``top_n``. A tie block that straddles the
+    boundary is therefore kept whole, so the result can exceed ``top_n``; reaction id never
+    decides whether a reaction is in or out. ``n_tied_added_at_cut`` in the metadata counts
+    the reactions kept beyond ``top_n`` for this reason.
     """
 
     if top_n < 0:
@@ -929,16 +933,19 @@ def restrict_to_top_changed(
                 "top_n_changed": top_n,
                 "n_changed_before_cut": len(changed),
                 "n_changed_kept": len(changed),
+                "n_tied_added_at_cut": 0,
             },
         )
     strength = _reaction_change_strength(model, changed, gene_log2fc)
     if gene_p_values is None:
         ranking = "largest |log2FC| among the reaction's genes"
-        ordered = sorted(changed, key=lambda rid: (-strength[rid], rid))
+
+        def score(reaction_id: str) -> tuple[float, ...]:
+            return (-strength[reaction_id],)
     else:
         ranking = "smallest gene p-value, then largest |log2FC|"
 
-        def evidence(reaction_id: str) -> tuple[float, float, str]:
+        def score(reaction_id: str) -> tuple[float, ...]:
             gene_ids = [g.id for g in model.reactions.get_by_id(reaction_id).genes]
             # An untested gene (NaN P: filtered by voom, or constant under the t-test)
             # carries no evidence; left in, min() would keep a leading NaN.
@@ -950,10 +957,15 @@ def restrict_to_top_changed(
                 ),
                 default=1.0,
             )
-            return (best, -strength[reaction_id], reaction_id)
+            return (best, -strength[reaction_id])
 
-        ordered = sorted(changed, key=evidence)
-    kept = set(ordered[:top_n])
+    scores = {rid: score(rid) for rid in changed}
+    ordered = sorted(changed, key=lambda rid: (scores[rid], rid))
+    if top_n == 0:
+        kept: set[str] = set()
+    else:
+        boundary = scores[ordered[top_n - 1]]
+        kept = {rid for rid in changed if scores[rid] <= boundary}
     directions = {
         rid: (value if rid in kept else 0)
         for rid, value in direction.directions.items()
@@ -965,6 +977,7 @@ def restrict_to_top_changed(
             "top_n_changed": top_n,
             "n_changed_before_cut": len(changed),
             "n_changed_kept": len(kept),
+            "n_tied_added_at_cut": len(kept) - min(top_n, len(changed)),
             "changed_ranking": ranking,
         },
     )

@@ -444,7 +444,10 @@ that intends to follow the paper must set both:
   map reproduces the scalar ranking and that the map reaches the MIQP thresholds.
 - **the changed-set size.** The paper keeps only the top 100–200 most differentially expressed
   reactions as "changed"; pass `differential_expression(top_n_changed=…)` or call
-  `restrict_to_top_changed()`. Left unset, every reaction clearing the fold-change thresholds
+  `restrict_to_top_changed()`. The cut is made on the score: a tie block that straddles
+  position N is kept whole (so more than N can remain, counted in the metadata's
+  `n_tied_added_at_cut`), and reaction id never decides membership. `test_differential.py`
+  checks both the straddling and the inside-the-cut case. Left unset, every reaction clearing the fold-change thresholds
   stays changed, which is not the published protocol and adds one MIQP binary variable each.
   Valcárcel et al. instead vary the P, FDR or B-statistic filter per data set "to obtain around
   100–200 altered reactions". SC-02 records the actual changed count and warns when it falls

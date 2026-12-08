@@ -178,19 +178,42 @@ def test_top_changed_cut_is_a_no_op_when_the_set_is_already_small():
     assert cut.metadata["n_changed_kept"] == 4
 
 
-def test_top_changed_ties_break_on_reaction_id():
+def test_top_changed_keeps_a_tie_block_straddling_the_cut_whole():
     model = _four_reaction_model()
-    lfc = {"g1": -3.0, "g2": -3.0, "g3": -3.0, "g4": -3.0}
+    # R1 strongest; R2, R3, R4 tie for second. A positional cut at 2 would keep R2 on its id.
+    lfc = {"g1": -9.0, "g2": -3.0, "g3": -3.0, "g4": -3.0}
     direction = reaction_directions(model, {g: -1 for g in lfc})
-    first = restrict_to_top_changed(model, direction, lfc, 2)
-    second = restrict_to_top_changed(model, direction, lfc, 2)
-    assert first.nonsteady() == second.nonsteady() == {"R1", "R2"}
+    cut = restrict_to_top_changed(model, direction, lfc, 2)
+    assert cut.nonsteady() == {"R1", "R2", "R3", "R4"}
+    assert cut.metadata["n_changed_kept"] == 4
+    assert cut.metadata["n_tied_added_at_cut"] == 2
+
+
+def test_top_changed_tie_inside_the_cut_adds_nothing():
+    model = _four_reaction_model()
+    # R3 and R4 tie but both sit inside the top 2, so the cut stays at exactly 2.
+    lfc = {"g1": -1.0, "g2": -2.0, "g3": -8.0, "g4": -8.0}
+    direction = reaction_directions(model, {g: -1 for g in lfc})
+    cut = restrict_to_top_changed(model, direction, lfc, 2)
+    assert cut.nonsteady() == {"R3", "R4"}
+    assert cut.metadata["n_tied_added_at_cut"] == 0
+
+
+def test_top_changed_p_value_ties_straddling_the_cut_are_kept():
+    model = _four_reaction_model()
+    lfc = {"g1": -2.0, "g2": -2.0, "g3": -2.0, "g4": -2.0}
+    p_values = {"g1": 1e-6, "g2": 1e-3, "g3": 1e-3, "g4": 0.04}
+    direction = reaction_directions(model, {g: -1 for g in lfc})
+    cut = restrict_to_top_changed(model, direction, lfc, 2, gene_p_values=p_values)
+    assert cut.nonsteady() == {"R1", "R2", "R3"}
+    assert cut.metadata["n_tied_added_at_cut"] == 1
 
 
 def test_differential_expression_applies_the_cut():
     model = _four_reaction_model()
     source = {"g1": 8.0, "g2": 8.0, "g3": 8.0, "g4": 8.0}
-    target = {"g1": 3.0, "g2": 1.0, "g3": 0.0, "g4": 0.0}
+    # g3 and g4 differ so no tie straddles the cut at 1.
+    target = {"g1": 3.0, "g2": 1.0, "g3": 0.5, "g4": 0.0}
     uncut = differential_expression(model, source, target)
     cut = differential_expression(model, source, target, top_n_changed=1)
     assert len(cut.nonsteady()) == 1
