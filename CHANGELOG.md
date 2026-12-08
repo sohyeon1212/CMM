@@ -19,7 +19,9 @@ obsolete internal planning documents are removed from the public source tree.
   summary records the edgeR version, pipeline, genes filtered and TMM factor range, and the
   report names the pipeline. The GUI's Revert tab offers **limma-voom (RNA-seq raw counts)** with
   source/target count-file pickers. New public functions: `cmm.omics.gene_directions_limma_voom`,
-  `limma_voom_status`, `looks_like_counts`. Requires Bioconductor `edgeR` beside `limma`.
+  `limma_voom_status`, `looks_like_counts`. Requires Bioconductor `edgeR` beside `limma`;
+  `renv.lock` now pins `edgeR` 4.0.16 (Bioconductor 3.18) with `locfit` 1.5-9.12, and the README
+  install line includes edgeR.
 
 - **iMAT returns the max-active optimum by default (ADR-0007).** `imat(optimum="max_active")`
   holds the iMAT score at its optimum and re-solves for the most reactions carrying

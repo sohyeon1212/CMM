@@ -73,8 +73,11 @@ the iMAT discretisation and the direction tests. Use the t-test (Yizhak et al.) 
 moderated t-test (`direction.significance="limma"`, the test Valcárcel et al. used for rMTA)
 for replicated measurements, and explicitly select fold-change thresholds for single
 measurements. The limma option calls Bioconductor `limma` through `Rscript`, so it needs R
-with limma installed (see [Reproducible installation](#reproducible-installation)). Confirm
-source → target before running.
+with limma installed (see [Reproducible installation](#reproducible-installation)). For
+RNA-seq, give TPM/FPKM files as the expression (for iMAT) plus the raw read counts of the same
+samples as `source_counts_path` / `target_counts_path` with
+`direction.significance="limma_voom"` (edgeR `filterByExpr` and TMM, then limma `voom`); this
+also needs Bioconductor `edgeR`. Confirm source → target before running.
 
 Both methods require an MIQP-capable Gurobi or CPLEX installation. The reference state follows
 the papers: the rMTA discretisation (`imat_delta`, chosen per data set), iMAT, and the mean of
@@ -197,11 +200,13 @@ For the equivalent manual PowerShell flow, bootstrap with
 `python install` and `sync --frozen` subcommands. R is optional for the scientific services,
 workflow analysis, CLI validation, and desktop application, with one exception: SC-02 with
 `direction.significance="limma"` runs Bioconductor limma through `Rscript` during the analysis,
-and its preflight stops the run when R or limma is missing.
+and `"limma_voom"` runs limma and edgeR; preflight stops the run when R or a needed package is
+missing.
 
 Publication rendering additionally requires R. In a source checkout, `renv.lock` pins R 4.3.2,
 every renderer package, and, from Bioconductor 3.18, `limma` 3.58.1 with its dependency
-`statmod` 1.5.2 (plus `BiocManager`/`BiocVersion`, which renv uses to reach Bioconductor). Restore it, then expose the project library to the current shell;
+`statmod` 1.5.2, and `edgeR` 4.0.16 with its dependency `locfit` 1.5-9.12 (plus
+`BiocManager`/`BiocVersion`, which renv uses to reach Bioconductor). Restore it, then expose the project library to the current shell;
 the export is needed because CMM deliberately launches `Rscript --vanilla`.
 
 macOS/Linux/WSL:
@@ -227,11 +232,12 @@ runtime packages directly:
 
 ```bash
 Rscript --vanilla -e "install.packages(c('jsonlite','ggplot2','ggrepel','patchwork','svglite','ragg'), repos='https://cloud.r-project.org')"
-# only for SC-02 significance="limma" (R 4.3 pairs with Bioconductor 3.18):
-Rscript --vanilla -e "install.packages('BiocManager', repos='https://cloud.r-project.org'); BiocManager::install('limma', version='3.18', update=FALSE, ask=FALSE)"
+# only for SC-02 significance="limma" / "limma_voom" (R 4.3 pairs with Bioconductor 3.18;
+# edgeR is needed only for limma_voom):
+Rscript --vanilla -e "install.packages('BiocManager', repos='https://cloud.r-project.org'); BiocManager::install(c('limma', 'edgeR'), version='3.18', update=FALSE, ask=FALSE)"
 ```
 
-Each SC-02 run that used limma records the limma and R versions it ran in
+Each SC-02 run that used limma records the limma (and, for limma_voom, edgeR) and R versions it ran in
 `00_summary.json` (`direction_construction.limma`) and in its preflight record
 `limma_available`.
 
