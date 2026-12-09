@@ -75,6 +75,37 @@ obsolete internal planning documents are removed from the public source tree.
   tests in a BH correction or in limma's variance prior. Raw t-test P values are unchanged;
   BH-adjusted values can be. `gene_differential_expression.csv` gains a `tested_as` column.
 
+- **MTA/rMTA scoring runs in parallel.** `revert_targets(processes=..., threads_per_worker=...)`
+  and SC-02's `processes` / `threads_per_worker` (default: as many 2-thread workers as the
+  CPUs the process may use) score candidates in a spawn process pool. Each worker rebuilds the
+  model from `model_to_dict`, so its solves match the serial loop. Squared distances are written
+  on deviation variables (a diagonal Q) and objectives are built in one call instead of
+  O(n²) incremental sums. The worker configuration and solver settings are recorded in
+  provenance.
+
+- **Each MTA/rMTA MIQP is bounded by a deterministic Gurobi work limit.** `miqp_work_limit`
+  (SC-02 config and `revert_targets`; default `10000` work units, about twice the most any
+  Recon3D MIQP needed to be proven optimal) stops a solve at the same point however loaded the
+  machine is. A MIQP stopped at the limit is scored on its incumbent, flagged with
+  `miqp_proven_optimal = 0` and its `miqp_gap` in `transformation_ranking.csv`, counted in
+  `ranking_provenance.n_work_limited`, and called out in the report. Solves that finish return
+  the same values as before. Other backends ignore the limit.
+
+- **SC-01's single-knockout screen runs in parallel and can knock out reactions.**
+  `batch_processes`, `batch_threads_per_worker` and a deterministic `room_work_limit` (Gurobi
+  work units) configure the MOMA/ROOM batch screen. `knockout_level="reaction"` with
+  `single_knockout_reactions` screens reaction deletions instead of genes, and
+  `gene_annotation_path` maps gene ids to display symbols when the model has no gene names. A
+  run summary may report `partial` beside `complete`, and the run validator's float tolerance
+  is relaxed from 1e-9 to 1e-6 for cross-platform reproducibility.
+
+- **Grouped genes are labelled from a transcript-keyed symbol table.** A symbol table keyed by
+  Recon-style transcript ids (`<entrez>.<n>`) labelled per-transcript targets but not a gene
+  knocked out as a group under `transcript_separator`, whose id is the Entrez part, so such
+  runs printed bare ids. Both workflows' annotation readers now also register each
+  transcript's gene id; transcripts with different symbols are shown together (`A/B`) rather
+  than one being chosen.
+
 - **SC-01 flags a condition that restates the medium.** A new preflight check,
   `condition_overlaps_medium`, lists exchanges that both the `medium` and the `condition` bound,
   and the run summary repeats it. Restating a medium exchange in the condition looks harmless
@@ -248,6 +279,11 @@ obsolete internal planning documents are removed from the public source tree.
 
 ### Fixed
 
+- **MTA/rMTA no longer score every Recon3D candidate as −inf.** optlang's defaults (primal
+  simplex, presolve off) reported genome-scale MOMA and MTA problems as unbounded. Every MTA/rMTA
+  solve now runs with presolve on; the MOMA QP uses dual simplex and the MTA MIQP the backend's
+  automatic method.
+
 - **The P-ranked top-changed cut ignores untested genes.** `restrict_to_top_changed` took the
   minimum gene P over a reaction's genes without excluding NaN, so a gene with no test (constant
   under the t-test, or removed by voom's `filterByExpr`) could put a NaN at the front and
@@ -338,6 +374,14 @@ obsolete internal planning documents are removed from the public source tree.
   node spacing, so a two-node branch no longer stretches across the whole panel either.
 
 ### Changed
+
+- **The top-N changed set is cut on score, so a tie at the boundary is kept whole.**
+  `restrict_to_top_changed` kept the first N reactions after sorting, so a tie block straddling
+  position N was split by reaction id. It now keeps every reaction that scores at least as well
+  as position N (smallest gene P, then largest |log2FC|; |log2FC| alone without P values);
+  reaction id only orders the list. More than N reactions can therefore remain, and the
+  metadata's new `n_tied_added_at_cut` counts those kept beyond N. Runs whose cut fell inside a
+  tie block keep more changed reactions than before.
 
 - **The MTA/rMTA reference state is sampled from the iMAT context model.**
   `imat_reference_state` now removes every reaction with |v| < 1e-8 in the iMAT solution
