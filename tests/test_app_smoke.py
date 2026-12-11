@@ -1550,6 +1550,83 @@ def test_flux_map_switches_between_layouts(app, ecoli_core):
     assert "Escher layout" in window.status_label.text()
 
 
+def _drawn_map(app, model, layout):
+    """A Flux Map tab with a map drawn and laid out, and its navigator."""
+
+    window, escher, schematic = _flux_map_window(model)
+    window.map_layout_combo.setCurrentText(escher if layout == "escher" else schematic)
+    window.resize(1200, 800)
+    window.show()
+    window.render_flux_map()
+    canvas = window._map_canvas
+    for _ in range(2):
+        canvas.draw()
+        app.processEvents()
+    return window, canvas, window._map_navigator
+
+
+def _mouse(canvas, name, x, y, **kwargs):
+    from matplotlib.backend_bases import MouseEvent
+
+    canvas.callbacks.process(name, MouseEvent(name, canvas, x, y, **kwargs))
+
+
+@pytest.mark.parametrize("layout", ["escher", "schematic"])
+def test_flux_map_wheel_zooms_about_the_cursor_and_scales_the_drawing(
+    app, ecoli_core, layout
+):
+    """No toolbar mode needed: the wheel zooms, and labels and strokes grow with the map."""
+
+    window, canvas, nav = _drawn_map(app, ecoli_core, layout)
+    ax = nav.ax
+    texts = [t for t in ax.texts if t.get_text() and t.get_transform() == ax.transData]
+    before_fonts = [t.get_fontsize() for t in texts]
+    x = ax.bbox.x0 + 0.3 * ax.bbox.width
+    y = ax.bbox.y0 + 0.6 * ax.bbox.height
+    anchor = ax.transData.inverted().transform((x, y))
+
+    _mouse(canvas, "scroll_event", x, y, step=2)
+
+    from cmm.app.map_navigation import ZOOM_STEP
+
+    assert nav._scale == pytest.approx(ZOOM_STEP**2, rel=1e-3)
+    # The point under the cursor stays under it, to within a pixel.
+    assert ax.transData.transform(anchor) == pytest.approx((x, y), abs=1.0)
+    after_fonts = [t.get_fontsize() for t in texts]
+    assert all(a > b for a, b in zip(after_fonts, before_fonts, strict=True))
+
+    # Zooming far past the limit clamps both the view and the drawing's growth.
+    for _ in range(40):
+        _mouse(canvas, "scroll_event", x, y, step=3)
+    from cmm.app import map_navigation as nav_mod
+
+    assert nav._scale == pytest.approx(nav_mod.MAX_SCALE)
+    assert max(t.get_fontsize() for t in texts) <= nav_mod.FONT_RANGE[1]
+
+    # Home on the toolbar returns to the whole map at the authored sizes.
+    window._map_toolbar.home()
+    app.processEvents()
+    app.processEvents()
+    assert nav._scale == pytest.approx(1.0, abs=0.02)
+    assert [t.get_fontsize() for t in texts] == pytest.approx(before_fonts, rel=0.02)
+
+
+def test_flux_map_drag_pans_without_a_toolbar_mode(app, ecoli_core):
+    window, canvas, nav = _drawn_map(app, ecoli_core, "escher")
+    ax = nav.ax
+    x = ax.bbox.x0 + 0.5 * ax.bbox.width
+    y = ax.bbox.y0 + 0.5 * ax.bbox.height
+    grabbed = ax.transData.inverted().transform((x, y))
+
+    _mouse(canvas, "button_press_event", x, y, button=1)
+    _mouse(canvas, "motion_notify_event", x - 120, y + 40, button=1)
+    _mouse(canvas, "button_release_event", x - 120, y + 40, button=1)
+
+    # The point grabbed follows the cursor, to within a pixel; nothing was zoomed.
+    assert ax.transData.transform(grabbed) == pytest.approx((x - 120, y + 40), abs=1.0)
+    assert nav._scale == pytest.approx(1.0, abs=0.01)
+
+
 def test_loading_a_map_for_a_different_model_is_refused(app, ecoli_core, tmp_path):
     """An all-grey map is worse than no map: say the ids do not match, draw nothing."""
 

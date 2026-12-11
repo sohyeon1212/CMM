@@ -19,8 +19,8 @@ from cobra import Model
 from cobra.io import from_json, to_json
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
-from qtpy.QtCore import QEvent, QEventLoop, QObject, Qt, QThread, QTimer, Signal
-from qtpy.QtGui import QColor, QFont, QFontMetrics
+from qtpy.QtCore import QEvent, QEventLoop, QObject, QSize, Qt, QThread, QTimer, Signal
+from qtpy.QtGui import QColor, QFontMetrics, QIcon, QPainter
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -119,6 +120,7 @@ from cmm.omics.imat import (
     PUBLISHED_IMAT_EPSILON,
     discretize_expression,
 )
+from cmm.app.map_navigation import MapNavigator
 from cmm.app.svg_background import svg_background
 from cmm.resources import bundled_map_for, map_reaction_ids
 
@@ -141,24 +143,43 @@ _APP_TITLE = "CMM — Constraint-based Metabolic Modeling"
 
 # "Oxford Slate" — an academic / scientific-software palette: a deep-navy header with a
 # restrained steel-blue accent over a cool-paper canvas. Every interactive widget (menus,
-# combos, spin boxes, the flux slider, scrollbars, the status strip, tooltips) is styled so
-# the platform reads as one cohesive professional tool rather than default Qt chrome.
+# combos, spin boxes, line edits, lists, check boxes, the flux slider, scrollbars, the status
+# strip, tooltips, the plot toolbars) is styled so the platform reads as one cohesive tool
+# rather than default Qt chrome.
 #
 #   navy  #1b2b44   accent #2f5e8f (hover #274f79 / pressed #1f3f61)
 #   canvas #eef1f5  panels #ffffff  text #1a2433  muted #5c6b7e  border #d2dae4
+#
+# Buttons come in two weights. A filled button runs an analysis; a ``variant="secondary"``
+# outline button loads, exports, edits a selection or navigates. Before, every button was
+# filled, so "Clear" and "Run sampling" carried the same weight and nothing said which one
+# starts the work.
 _STYLE = """
-QMainWindow, QWidget {
-    background: #eef1f5; color: #1a2433; font-size: 12px;
-    font-family: "Helvetica Neue", "Segoe UI", "Arial", sans-serif;
-}
+/* Only the window itself is painted canvas grey. Painting every QWidget grey (as before)
+   left grey patches wherever a plain container widget sat inside a white card or page. */
+QWidget { color: #1a2433; font-size: 13px;
+    font-family: "Helvetica Neue", "Segoe UI", "Arial", sans-serif; }
+QMainWindow, QWidget#central { background: #eef1f5; }
 
 /* Title band */
 QWidget#header { background: #1b2b44; border-bottom: 2px solid #2f5e8f; }
 QLabel { background: transparent; color: #1a2433; }
 QLabel#title { color: #ffffff; font-size: 18px; font-weight: 700; }
-QLabel#subtitle { color: #9fb3cc; font-size: 12px; }
+QLabel#subtitle { color: #a9bbd2; font-size: 12px; }
 QLabel#statusbar { background: #e3e9f1; color: #4a5a70;
-                   border-top: 1px solid #cdd6e1; padding: 5px 12px; font-size: 11px; }
+                   border-top: 1px solid #cdd6e1; padding: 5px 14px; font-size: 12px; }
+
+/* Text roles shared by every tab */
+QLabel#sectionLabel { color: #34465c; font-weight: 600; padding: 2px 0; }
+QLabel#hint { color: #5c6b7e; font-size: 12px; }
+QLabel#fileLabel { color: #5c6b7e; font-style: italic; }
+/* The one-line result read-out under each tab's controls. Every tab used to set this in its
+   own way (bold 13pt here, plain there), so the same kind of sentence looked different from
+   tab to tab; one callout style makes "this is what the last run said" recognisable. */
+QLabel#summary { background: #f6f8fb; color: #1b2b44; border: 1px solid #dbe2eb;
+                 border-left: 3px solid #2f5e8f; border-radius: 4px; padding: 7px 10px; }
+QLabel#placeholder { color: #8795a7; font-size: 13px; background: #ffffff;
+                     border: 1px dashed #cdd6e1; border-radius: 6px; }
 
 /* Menu bar */
 QMenuBar { background: #e8edf3; color: #27374b; border-bottom: 1px solid #d4dce6; padding: 2px 6px; }
@@ -172,16 +193,22 @@ QMenu::separator { height: 1px; background: #dde3ea; margin: 4px 8px; }
 
 /* Cards */
 QGroupBox { font-weight: 600; color: #27374b; border: 1px solid #d2dae4; border-radius: 8px;
-            margin-top: 12px; padding: 12px 10px 10px 10px; background: #ffffff; }
+            margin-top: 12px; padding: 14px 12px 10px 12px; background: #ffffff; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #2f5e8f; }
+QGroupBox QLabel { font-weight: 400; }
 
-/* Buttons */
+/* Buttons: filled = runs an analysis */
 QPushButton { background: #2f5e8f; color: #ffffff; border: 1px solid #2a557f;
-              border-radius: 6px; padding: 6px 14px; font-weight: 600; }
+              border-radius: 6px; padding: 5px 14px; font-weight: 600; min-height: 16px; }
 QPushButton:hover { background: #274f79; }
 QPushButton:pressed { background: #1f3f61; }
-QPushButton:disabled { background: #c2cedd; color: #eef1f5; border-color: #c2cedd; }
+QPushButton:disabled { background: #dfe5ec; color: #95a2b2; border-color: #d3dbe5; }
 QPushButton:focus { border: 1px solid #7da3c8; }
+/* Outline = loads, exports, edits a selection */
+QPushButton[variant="secondary"] { background: #ffffff; color: #2f5e8f; border: 1px solid #b7c7da; }
+QPushButton[variant="secondary"]:hover { background: #eef3f9; border-color: #8fa9c6; }
+QPushButton[variant="secondary"]:pressed { background: #dde7f2; }
+QPushButton[variant="secondary"]:disabled { background: #f4f6f9; color: #a6b1bf; border-color: #dde3ea; }
 
 /* Combo boxes */
 /* A combo and a spin box sit in the same form columns, so their total heights are pinned to
@@ -202,6 +229,7 @@ QComboBox:disabled { background: #eef1f5; color: #9aa7b6; border-color: #dde3ea;
 /* Spin boxes */
 QDoubleSpinBox, QSpinBox { background: #ffffff; color: #1a2433; border: 1px solid #cdd6e1;
     border-radius: 6px; padding: 3px 6px; min-height: 18px; }
+QDoubleSpinBox:hover, QSpinBox:hover { border-color: #9bb4d0; }
 QDoubleSpinBox:focus, QSpinBox:focus { border-color: #2f5e8f; }
 /* Styling a spin box in QSS drops the native step arrows, so draw them explicitly. */
 QDoubleSpinBox::up-button, QSpinBox::up-button { subcontrol-origin: border;
@@ -224,7 +252,32 @@ QDoubleSpinBox::down-button:disabled, QSpinBox::down-button:disabled {
 QLabel:disabled { color: #9aa7b6; }
 QCheckBox:disabled { color: #9aa7b6; }
 
+/* Line edits share the combo/spin box frame so a search field reads as an input. */
+QLineEdit { background: #ffffff; color: #1a2433; border: 1px solid #cdd6e1;
+    border-radius: 6px; padding: 3px 8px; min-height: 18px;
+    selection-background-color: #2f5e8f; selection-color: #ffffff; }
+QLineEdit:hover { border-color: #9bb4d0; }
+QLineEdit:focus { border-color: #2f5e8f; }
+
+/* Check boxes */
+QCheckBox { spacing: 7px; background: transparent; }
+QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #aebdd0;
+    border-radius: 4px; background: #ffffff; }
+QCheckBox::indicator:hover { border-color: #2f5e8f; }
+QCheckBox::indicator:checked { background: #2f5e8f; border-color: #2f5e8f;
+    image: url(__ASSETS__/check.svg); }
+QCheckBox::indicator:disabled { background: #eef1f5; border-color: #dde3ea; }
+QCheckBox::indicator:checked:disabled { background: #b9c6d6; border-color: #b9c6d6; }
+
+/* Lists (knockout pickers, omics condition checklist) match the tables. */
+QListWidget { background: #ffffff; color: #1a2433; border: 1px solid #d2dae4;
+    border-radius: 6px; padding: 2px; outline: none; }
+QListWidget::item { padding: 3px 6px; border-radius: 3px; }
+QListWidget::item:hover { background: #eef3f9; }
+QListWidget::item:selected { background: #d6e3f2; color: #16324f; }
+
 /* Flux-range slider */
+QSlider { background: transparent; }
 QSlider::groove:horizontal { height: 5px; background: #d2dae4; border-radius: 3px; }
 QSlider::sub-page:horizontal { background: #2f5e8f; border-radius: 3px; }
 QSlider::handle:horizontal { background: #ffffff; border: 2px solid #2f5e8f;
@@ -235,22 +288,39 @@ QSlider::handle:horizontal:hover { border-color: #274f79; }
 QTableWidget { background: #ffffff; alternate-background-color: #f5f8fb; color: #1a2433;
     gridline-color: #e4e9f0; border: 1px solid #d2dae4; border-radius: 6px;
     selection-background-color: #d6e3f2; selection-color: #16324f; }
-QTableWidget::item { padding: 3px 6px; }
+QTableWidget::item { padding: 2px 6px; }
+QHeaderView { background: #e8edf3; }
 QHeaderView::section { background: #e8edf3; color: #34465c; padding: 6px 8px; border: none;
     border-right: 1px solid #d8dfe8; border-bottom: 1px solid #d2dae4; font-weight: 600; }
+QTableCornerButton::section { background: #e8edf3; border: none; }
 
 /* Tabs */
 QTabWidget::pane { border: 1px solid #d2dae4; border-radius: 6px; top: -1px; background: #ffffff; }
+/* Every page sits on the pane's white; the canvas grey is for the window behind the cards. */
+QTabWidget > QStackedWidget > QWidget { background: #ffffff; }
+QTabWidget QScrollArea, QTabWidget QScrollArea > QWidget > QWidget { background: #ffffff; }
 /* No font-weight here: Qt's tabSizeHint ignores a stylesheet font-weight, so a bold label is
    drawn wider than the tab Qt reserved for it and clips. The tab-bar font (incl. its DemiBold
    weight) is set on the widget in code so the size hint measures the real text; the selected
    tab is distinguished by colour + underline. */
-QTabBar::tab { background: #e6ebf2; color: #54637a; padding: 7px 13px; margin-right: 2px;
+QTabBar { background: transparent; }
+QTabBar::tab { background: #e6ebf2; color: #54637a; padding: 7px 14px; margin-right: 2px;
     border: 1px solid #d8dfe8; border-bottom: none;
     border-top-left-radius: 6px; border-top-right-radius: 6px; }
 QTabBar::tab:hover { background: #eef2f7; color: #2f5e8f; }
 QTabBar::tab:selected { background: #ffffff; color: #1b2b44;
-    border-bottom: 2px solid #2f5e8f; margin-bottom: -1px; }
+    border-top: 2px solid #2f5e8f; }
+QTabBar QToolButton { background: #e6ebf2; border: 1px solid #d2dae4; border-radius: 4px; }
+
+/* Plot toolbars (matplotlib) sit flush on the page rather than on a grey strip. */
+/* An opaque white, not transparent: matplotlib picks black or white icons from the toolbar's
+   background lightness, and a transparent colour reads as black - white icons on a white page. */
+QToolBar { background: #ffffff; border: none; spacing: 2px; padding: 0; }
+QToolBar QToolButton { background: transparent; border: 1px solid transparent;
+    border-radius: 4px; padding: 3px; }
+QToolBar QToolButton:hover { background: #eef3f9; border-color: #d2dae4; }
+QToolBar QToolButton:checked { background: #d6e3f2; border-color: #b7c7da; }
+QToolBar QLabel { color: #5c6b7e; font-size: 12px; }
 
 /* Scrollbars */
 QScrollBar:vertical { background: transparent; width: 11px; margin: 0; }
@@ -263,9 +333,10 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 /* Splitter + tooltips */
-QSplitter::handle { background: #dde3ea; }
-QSplitter::handle:horizontal { width: 6px; }
-QSplitter::handle:hover { background: #c2cedd; }
+QSplitter::handle { background: transparent; }
+QSplitter::handle:horizontal { width: 8px; }
+QSplitter::handle:vertical { height: 8px; }
+QSplitter::handle:hover { background: #d2dae4; }
 QToolTip { background: #1b2b44; color: #ffffff; border: 1px solid #12203a;
     padding: 5px 8px; border-radius: 4px; }
 """
@@ -320,6 +391,71 @@ _FIELD_MAX_WIDTH = 260
 #: A QLabel draws its text a pixel or two inside its own rect, and the column is fixed rather
 #: than merely floored, so an exact fit would clip the widest label on some platforms.
 _LABEL_PAD = 4
+
+
+def _secondary(button: QPushButton) -> QPushButton:
+    """Draw ``button`` as an outline action: it loads, exports or edits, it does not solve."""
+
+    button.setProperty("variant", "secondary")
+    return button
+
+
+def _field_grid(rows, *, field_width: int = 120) -> QGridLayout:
+    """Lay ``(label, field)`` pairs out on a grid so every column lines up across rows.
+
+    The tabs used to put all their parameters on one ``QHBoxLayout``, which made the longest
+    strip a hard minimum on the window's width (Sampling alone needed 1157px) and left every
+    row's fields at unrelated x positions. A grid wraps the same controls into rows whose
+    columns align, and a trailing stretch column keeps the fields from smearing across a
+    wide window. ``None`` leaves a cell empty; a label may be a string or an existing QLabel
+    (for labels that are enabled and disabled with their field).
+    """
+
+    grid = QGridLayout()
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(8)
+    columns = max(len(row) for row in rows)
+    for r, row in enumerate(rows):
+        for c, pair in enumerate(row):
+            if pair is None:
+                continue
+            label, field = pair
+            if isinstance(label, str):
+                label = QLabel(label)
+            if c:
+                # Air between one pair and the next, so a label reads as belonging to the
+                # field on its right rather than the one on its left.
+                label.setContentsMargins(14, 0, 0, 0)
+            grid.addWidget(label, r, 2 * c)
+            field.setMinimumWidth(field_width)
+            grid.addWidget(field, r, 2 * c + 1)
+    grid.setColumnStretch(2 * columns, 1)
+    return grid
+
+
+def _role_label(text: str, role: str) -> QLabel:
+    """A label styled by role (``sectionLabel``, ``hint``, ``summary``…) in the style sheet."""
+
+    label = QLabel(text)
+    label.setObjectName(role)
+    return label
+
+
+def _flowing(label: QLabel) -> QLabel:
+    """Let a wrapped paragraph take whatever width its column has, and grow downward.
+
+    Qt guesses a word-wrapped label's minimum width from its text, so a long explanation
+    claimed ~500px and squeezed the column beside it to a sliver. A paragraph can wrap at
+    any width; with its width ignored and its height following that width, it does.
+    """
+
+    label.setWordWrap(True)
+    policy = label.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Ignored)
+    policy.setHeightForWidth(True)
+    label.setSizePolicy(policy)
+    return label
 
 
 def _read_expression_matrix(
@@ -475,6 +611,45 @@ class _DisabledHoverCursor(QObject):
         return False
 
 
+def _rescalable_icons(toolbar) -> None:
+    """Let the stylesheet-padded toolbar buttons scale matplotlib's icons to the icon size.
+
+    matplotlib hands each action a high-resolution pixmap tagged with the screen's pixel
+    ratio. Once a stylesheet gives the buttons a border, Qt draws such a pixmap at its own
+    size instead of the icon size, and on a Retina screen every icon was cut off. The same
+    pixmap re-wrapped as a plain icon is scaled to whatever size the toolbar asks for.
+
+    matplotlib also picks black or white icons from the system palette, which the stylesheet
+    does not change: in macOS dark mode it chose white icons for this white toolbar. Each icon
+    is therefore repainted in the app's text colour through its own alpha mask.
+    """
+
+    for action in toolbar.actions():
+        icon = action.icon()
+        if icon.isNull():
+            continue
+        pixmap = icon.pixmap(QSize(48, 48))
+        pixmap.setDevicePixelRatio(1.0)
+        painter = QPainter(pixmap)
+        painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QColor("#34445c"))
+        painter.end()
+        action.setIcon(QIcon(pixmap))
+
+
+class _PanelCanvas(FigureCanvas):
+    """A figure canvas that fills the panel it is given rather than asking for its own size.
+
+    ``FigureCanvas.sizeHint`` reports the canvas's current pixel size. Inside a scrolling
+    page whose layout has height-for-width (any word-wrapped label), Qt sizes the page from
+    its children's hints, so a 10-inch figure asked for ~1000px, got it, and pushed a map
+    half off screen behind a scroll bar. A modest hint lets the layout decide.
+    """
+
+    def sizeHint(self):  # noqa: N802 (Qt override)
+        return QSize(480, 360)
+
+
 _MAP_LAYOUT_ESCHER = "Escher map (curated)"
 _MAP_LAYOUT_SCHEMATIC = "Schematic (top reactions)"
 
@@ -550,7 +725,7 @@ class CmmMainWindow(QMainWindow):
         # Guards re-entrant background runs (see _run_in_background).
         self._busy = False
         self.setWindowTitle(_APP_TITLE)
-        self.resize(1160, 760)
+        self._fit_to_screen()
         # Qt QSS ``image: url(...)`` needs a real path; forward slashes work cross-platform.
         self.setStyleSheet(_STYLE.replace("__ASSETS__", _ASSETS_DIR.as_posix()))
         self._build_ui()
@@ -562,6 +737,7 @@ class CmmMainWindow(QMainWindow):
     def _build_ui(self) -> None:
         self._build_menus()
         root = QWidget()
+        root.setObjectName("central")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -570,12 +746,16 @@ class CmmMainWindow(QMainWindow):
 
         body = QWidget()
         body_layout = QHBoxLayout(body)
-        body_layout.setContentsMargins(12, 12, 12, 12)
+        body_layout.setContentsMargins(12, 10, 12, 12)
         splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_model_panel())
         splitter.addWidget(self._build_tabs())
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 5)
+        # The analyses are the work; the reaction list is reference. Give the tabs the room a
+        # window gains when it is widened, and start the panel at a width that fits its table.
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([370, 1000])
         body_layout.addWidget(splitter)
         outer.addWidget(body, 1)
 
@@ -584,6 +764,40 @@ class CmmMainWindow(QMainWindow):
         outer.addWidget(self.status_label)
 
         self._pin_form_layout_policies()
+        self._compact_tables()
+        self.setMinimumSize(960, 600)
+
+    def _compact_tables(self) -> None:
+        """One row pitch for every table: the platform default (30px on macOS) wasted a third
+        of each table's height on whitespace around 13px text."""
+
+        for table in self.findChildren(QTableWidget):
+            table.verticalHeader().setDefaultSectionSize(26)
+            table.verticalHeader().setMinimumSectionSize(22)
+            # A stretched id column otherwise collapses to nothing once the fitted value
+            # columns fill a narrow table; with a floor, the table scrolls sideways instead.
+            table.horizontalHeader().setMinimumSectionSize(48)
+            table.setShowGrid(False)
+            table.setWordWrap(False)
+
+    def _fit_to_screen(self) -> None:
+        """Open at a comfortable size that never spills past the screen it opens on.
+
+        A fixed 1160x760 was too small on a desktop monitor and, with the old one-row control
+        strips, the window's minimum width alone (about 1580px) overran a 1440px laptop.
+        """
+
+        from qtpy.QtWidgets import QApplication
+
+        width, height = 1160, 760
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            # A headless platform reports a nominal 800x600 screen; keep the old default there.
+            if available.width() >= 1000:
+                width = min(1440, int(available.width() * 0.92))
+                height = min(900, int(available.height() * 0.9))
+        self.resize(width, height)
 
     def _build_menus(self) -> None:
         """A desktop-style menu bar: Analysis / Model / Config drive the platform."""
@@ -843,6 +1057,17 @@ class CmmMainWindow(QMainWindow):
         if not self._stage_labels_aligned:
             self._stage_labels_aligned = True
             self._align_stage_forms(self._revert_stage_forms)
+            # The parameter column scrolls vertically only, so it never claims its width: in a
+            # narrow window the even split squeezed it until its labels and buttons were cut
+            # off. Reserve the width its aligned forms need (plus the scroll bar's) instead.
+            # Measured from the boxes themselves: the column's own layout still caches the
+            # widths it had before the forms were aligned.
+            scrollbar = self._revert_left_scroll.verticalScrollBar().sizeHint().width()
+            widest_box = max(
+                box.minimumSizeHint().width()
+                for box in self._revert_left.findChildren(QGroupBox)
+            )
+            self._revert_left_column.setMinimumWidth(widest_box + scrollbar + 4)
 
     # -- File menu (open / export) ------------------------------------------
 
@@ -1032,11 +1257,12 @@ class CmmMainWindow(QMainWindow):
         self.reaction_table.setAlternatingRowColors(True)
         self.reaction_table.itemChanged.connect(self._on_bound_edited)
         layout.addWidget(self.reaction_table, 1)
-        hint = QLabel(
-            "Double-click a Lower/Upper cell to edit a bound, then re-run FBA."
+        hint = _role_label(
+            "Double-click a Lower/Upper cell to edit a bound, then re-run FBA.", "hint"
         )
-        hint.setStyleSheet("color: #5c6b7e; font-style: italic;")
+        hint.setWordWrap(True)
         layout.addWidget(hint)
+        box.setMinimumWidth(300)
         return box
 
     def _build_tabs(self) -> QWidget:
@@ -1049,16 +1275,44 @@ class CmmMainWindow(QMainWindow):
         """
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_simulation_tab(), "Simulation")
-        self.tabs.addTab(self._build_sampling_tab(), "Sampling")
-        self.tabs.addTab(self._build_comparison_tab(), "Comparison")
-        self.tabs.addTab(self._build_flux_response_tab(), "Flux Response")
-        self.tabs.addTab(self._build_production_tab(), "Production")
-        self.tabs.addTab(self._build_strain_design_tab(), "Strain Design")
-        self.tabs.addTab(self._build_omics_tab(), "Omics")
-        self.tabs.addTab(self._build_fluxmap_tab(), "Flux Map")
-        self.tabs.addTab(self._build_revert_tab(), "Revert Metabolism")
+        # macOS's style turns tab scrolling off, which makes the nine tab labels a hard floor
+        # under the window's width. Scroll arrows let a narrow window keep every tab reachable.
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.ElideNone)
+        self.tabs.addTab(self._scrollable(self._build_simulation_tab()), "Simulation")
+        self.tabs.addTab(self._scrollable(self._build_sampling_tab()), "Sampling")
+        self.tabs.addTab(self._scrollable(self._build_comparison_tab()), "Comparison")
+        self.tabs.addTab(
+            self._scrollable(self._build_flux_response_tab()), "Flux Response"
+        )
+        self.tabs.addTab(self._scrollable(self._build_production_tab()), "Production")
+        self.tabs.addTab(
+            self._scrollable(self._build_strain_design_tab()), "Strain Design"
+        )
+        self.tabs.addTab(self._scrollable(self._build_omics_tab()), "Omics")
+        self.tabs.addTab(self._scrollable(self._build_fluxmap_tab()), "Flux Map")
+        # Revert scrolls its own parameter column vertically and pins Run beneath it; the outer
+        # scroll only engages sideways, on a window too narrow for both columns.
+        self.tabs.addTab(
+            self._scrollable(self._build_revert_tab()), "Revert Metabolism"
+        )
         return self.tabs
+
+    @staticmethod
+    def _scrollable(page: QWidget) -> QScrollArea:
+        """Let a page scroll rather than impose its full height and width on the window.
+
+        Each page fills the tab while the window is larger than the page's minimum, which is
+        the normal case; on a small screen the page scrolls instead of pushing the window
+        past the screen edge, where its lower controls could not be reached at all.
+        """
+
+        page.layout().setContentsMargins(12, 12, 12, 12)
+        scroll = QScrollArea()
+        scroll.setWidget(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        return scroll
 
     def _build_omics_tab(self) -> QWidget:
         tab = QWidget()
@@ -1071,26 +1325,28 @@ class CmmMainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(QLabel("Method:"))
         self.omics_method_combo = QComboBox()
+        self.omics_method_combo.setMinimumWidth(110)
         self.omics_method_combo.addItems(["eflux2", "lad"])
         self.omics_method_combo.setToolTip(
             "E-Flux2: scale bounds by expression, minimize L2 flux. LAD: fit fluxes to expression."
         )
         row.addWidget(self.omics_method_combo)
-        load_btn = QPushButton("Load expression CSV…")
+        row.addSpacing(8)
+        load_btn = _secondary(QPushButton("Load expression CSV…"))
         load_btn.clicked.connect(self.load_expression_csv)
         row.addWidget(load_btn)
-        demo_btn = QPushButton("Use demo expression")
+        demo_btn = _secondary(QPushButton("Use demo expression"))
         demo_btn.clicked.connect(self.load_omics_demo)
         row.addWidget(demo_btn)
-        row.addStretch(1)
+        # The loaded filename sits beside the buttons that load it.
+        self.omics_file_label = _role_label("no file loaded", "fileLabel")
+        row.addSpacing(6)
+        row.addWidget(self.omics_file_label, 1)
         cbox.addLayout(row)
 
-        # Row 2: the loaded filename and Compute (separate so the method can change and re-run
-        # on the same loaded data).
+        # Compute is its own control (not part of loading) so the method can change and
+        # re-run on the same loaded data; it closes the card below the condition checklist.
         run_row = QHBoxLayout()
-        self.omics_file_label = QLabel("no file loaded")
-        self.omics_file_label.setStyleSheet("color: #5c6b7e; font-style: italic;")
-        run_row.addWidget(self.omics_file_label, 1)
         self.omics_compute_btn = QPushButton("Compute")
         self.omics_compute_btn.setEnabled(False)
         self.omics_compute_btn.setToolTip(
@@ -1098,7 +1354,6 @@ class CmmMainWindow(QMainWindow):
         )
         self.omics_compute_btn.clicked.connect(self.compute_omics)
         run_row.addWidget(self.omics_compute_btn)
-        cbox.addLayout(run_row)
 
         # Row 2: the conditions detected in the file, each check-selectable.
         cond_row = QHBoxLayout()
@@ -1113,10 +1368,12 @@ class CmmMainWindow(QMainWindow):
         )
         cond_row.addWidget(self.omics_cond_list, 1)
         cbox.addLayout(cond_row)
+        cbox.addLayout(run_row)
 
         # Row 3: send one computed condition to the flux map. An expression-derived flux state
         # is a distribution over the whole network; a 95-row table is the wrong way to read it.
-        map_row = QHBoxLayout()
+        map_row = run_row
+        map_row.addSpacing(16)
         # The label carries the count. A closed combo shows one item, and directly above it a
         # "Conditions:" checklist shows every condition — so a two-condition run reads as though
         # one went missing. Saying how many are in the box answers that before it is asked, and
@@ -1128,7 +1385,7 @@ class CmmMainWindow(QMainWindow):
         self.omics_map_combo.setToolTip("Which computed condition to draw")
         self.omics_map_combo.currentIndexChanged.connect(self._refresh_omics_map_label)
         map_row.addWidget(self.omics_map_combo)
-        self.omics_map_btn = QPushButton("Show on flux map")
+        self.omics_map_btn = _secondary(QPushButton("Show on flux map"))
         self.omics_map_btn.setEnabled(False)
         self.omics_map_btn.setToolTip(
             "Compute a condition first, then draw it on the map."
@@ -1136,19 +1393,19 @@ class CmmMainWindow(QMainWindow):
         self.omics_map_btn.clicked.connect(self.show_omics_on_flux_map)
         map_row.addWidget(self.omics_map_btn)
         map_row.addStretch(1)
-        cbox.addLayout(map_row)
         layout.addWidget(controls)
 
-        self.omics_summary = QLabel(
+        self.omics_summary = _role_label(
             "Load a gene × condition CSV (first column = gene id, remaining columns = "
-            "conditions) or use demo data, then check conditions and click Compute."
+            "conditions) or use demo data, then check conditions and click Compute.",
+            "summary",
         )
         self.omics_summary.setWordWrap(True)
         layout.addWidget(self.omics_summary)
 
         # Result-view controls sit with the table so the toggle reads as adjusting the results.
         table_controls = QHBoxLayout()
-        table_controls.addWidget(QLabel("Predicted fluxes:"))
+        table_controls.addWidget(_role_label("Predicted fluxes", "sectionLabel"))
         table_controls.addStretch(1)
         self.omics_show_all_check = QCheckBox("Show all reactions")
         self.omics_show_all_check.setToolTip(
@@ -1178,7 +1435,10 @@ class CmmMainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
+        card = QGroupBox("Flux map")
+        card_layout = QVBoxLayout(card)
         controls = QHBoxLayout()
+        files = QHBoxLayout()
 
         # Solve and draw in one click. Without these the tab silently drew FBA and there was
         # nothing to suggest pFBA was equally available — it had to be run from another tab
@@ -1186,7 +1446,7 @@ class CmmMainWindow(QMainWindow):
         # layout or the reaction count redraws by itself, which is all that button ever did
         # that these two do not, and it invited pressing "FBA" to redraw — quietly replacing
         # an omics or knockout flux state with a fresh FBA solve.
-        controls.addWidget(QLabel("draw:"))
+        controls.addWidget(QLabel("Draw:"))
         fba_btn = QPushButton("FBA")
         fba_btn.setToolTip("Run FBA and draw it")
         fba_btn.clicked.connect(lambda: self._draw_simulation_on_map(self.run_fba))
@@ -1196,7 +1456,8 @@ class CmmMainWindow(QMainWindow):
         pfba_btn.clicked.connect(lambda: self._draw_simulation_on_map(self.run_pfba))
         controls.addWidget(pfba_btn)
 
-        controls.addWidget(QLabel("layout:"))
+        controls.addSpacing(14)
+        controls.addWidget(QLabel("Layout:"))
         self.map_layout_combo = QComboBox()
         self.map_layout_combo.addItems([_MAP_LAYOUT_ESCHER, _MAP_LAYOUT_SCHEMATIC])
         self.map_layout_combo.setToolTip(
@@ -1206,7 +1467,7 @@ class CmmMainWindow(QMainWindow):
         self.map_layout_combo.currentTextChanged.connect(self._on_map_layout_changed)
         controls.addWidget(self.map_layout_combo)
 
-        self.map_topn_label = QLabel("reactions:")
+        self.map_topn_label = QLabel("Reactions:")
         controls.addWidget(self.map_topn_label)
         self.map_topn_spin = QSpinBox()
         # Capped low on purpose. The schematic folds the carbon backbone into rows, and a
@@ -1225,22 +1486,23 @@ class CmmMainWindow(QMainWindow):
         # Named for the file each one takes. "Load map" and "Background" were both true of
         # both buttons — one loads the map's geometry, the other a picture of it — and neither
         # name said which was which.
-        load_btn = QPushButton("Map JSON…")
+        files.addWidget(QLabel("Map files:"))
+        load_btn = _secondary(QPushButton("Map JSON…"))
         load_btn.setToolTip(
             "The Escher map file: node coordinates and reaction segments. This is what the "
             "flux is drawn on."
         )
         load_btn.clicked.connect(self.open_flux_map_dialog)
-        controls.addWidget(load_btn)
+        files.addWidget(load_btn)
 
-        background_btn = QPushButton("Map image…")
+        background_btn = _secondary(QPushButton("Map image…"))
         background_btn.setToolTip(
             "An optional picture of the same map, laid underneath — SVG or PNG exported from "
             "Escher, which draws the network the way Escher does. It changes nothing that is "
             "computed."
         )
         background_btn.clicked.connect(self.open_map_background_dialog)
-        controls.addWidget(background_btn)
+        files.addWidget(background_btn)
 
         self.map_width_check = QCheckBox("width ∝ flux")
         self.map_width_check.setChecked(True)
@@ -1250,27 +1512,38 @@ class CmmMainWindow(QMainWindow):
             "loaded map image stays visible underneath."
         )
         self.map_width_check.toggled.connect(self._schedule_map_redraw)
+        controls.addSpacing(14)
         controls.addWidget(self.map_width_check)
 
-        self.map_background_check = QCheckBox("show")
+        self.map_background_check = QCheckBox("Show image")
         self.map_background_check.setChecked(True)
         self.map_background_check.setVisible(False)
         self.map_background_check.setToolTip("Hide the background without unloading it")
         self.map_background_check.toggled.connect(self._schedule_map_redraw)
-        controls.addWidget(self.map_background_check)
+        files.addWidget(self.map_background_check)
         controls.addStretch(1)
-        layout.addLayout(controls)
+        files.addStretch(1)
+        card_layout.addLayout(controls)
+        card_layout.addLayout(files)
+        layout.addWidget(card)
 
-        self.map_source_label = QLabel()
+        self.map_source_label = _role_label("", "summary")
         self.map_source_label.setWordWrap(True)
         layout.addWidget(self.map_source_label)
 
         self.map_canvas_holder = QVBoxLayout()
         holder = QWidget()
         holder.setLayout(self.map_canvas_holder)
+        self._add_plot_placeholder(
+            self.map_canvas_holder,
+            "map",
+            "Press FBA or pFBA to solve and draw the flux distribution, or send an Omics or "
+            "Comparison result here with “Show on flux map”.",
+        )
         layout.addWidget(holder, 1)
         self._map_canvas = None
         self._map_toolbar = None
+        self._map_navigator = None
         # Coalesces a burst of changes — holding the spin arrow steps the value many times a
         # second — into one redraw once the user stops.
         self._map_redraw_timer = QTimer(self)
@@ -1380,24 +1653,28 @@ class CmmMainWindow(QMainWindow):
         controls_layout = QVBoxLayout(controls)
 
         # Row 1: the product / substrate / oxygen selectors.
-        selectors = QHBoxLayout()
-        selectors.addWidget(QLabel("Target product:"))
         self.product_combo = QComboBox()
-        self.product_combo.setMinimumWidth(160)
         self.product_combo.setToolTip("Exchange reaction of the target product")
         self.product_combo.currentTextChanged.connect(self._on_product_changed)
-        selectors.addWidget(self.product_combo, 1)
-        selectors.addWidget(QLabel("substrate:"))
         self.substrate_combo = QComboBox()
-        self.substrate_combo.setMinimumWidth(140)
         self.substrate_combo.setToolTip(
             "Carbon substrate (auto = detect from the medium)"
         )
-        selectors.addWidget(self.substrate_combo, 1)
         self.anaerobic_combo = QComboBox()
         self.anaerobic_combo.addItems(["aerobic", "anaerobic"])
-        selectors.addWidget(self.anaerobic_combo)
-        controls_layout.addLayout(selectors)
+        self.anaerobic_combo.setToolTip("Aeration the analyses run under")
+        controls_layout.addLayout(
+            _field_grid(
+                [
+                    [
+                        ("Target product:", self.product_combo),
+                        ("Aeration:", self.anaerobic_combo),
+                    ],
+                    [("Substrate:", self.substrate_combo)],
+                ],
+                field_width=150,
+            )
+        )
 
         # Row 2: the analysis actions, kept on their own line so the controls box does not
         # force the whole window wide.
@@ -1419,8 +1696,9 @@ class CmmMainWindow(QMainWindow):
         controls_layout.addLayout(actions)
         layout.addWidget(controls)
 
-        self.yield_label = QLabel("Select a product and compute its theoretical yield.")
-        self.yield_label.setFont(QFont("", 13, QFont.Bold))
+        self.yield_label = _role_label(
+            "Select a product and compute its theoretical yield.", "summary"
+        )
         self.yield_label.setWordWrap(True)
         self.yield_label.setTextFormat(Qt.RichText)
         layout.addWidget(self.yield_label)
@@ -1431,6 +1709,12 @@ class CmmMainWindow(QMainWindow):
         self.production_canvas_holder = QVBoxLayout()
         holder = QWidget()
         holder.setLayout(self.production_canvas_holder)
+        self._add_plot_placeholder(
+            self.production_canvas_holder,
+            "production",
+            "Run an analysis above to plot it here: the production envelope, or the "
+            "FSEOF/FVSEOF flux trends.",
+        )
         results.addWidget(holder)
         self._production_canvas = None
         self._production_toolbar = None
@@ -1440,7 +1724,7 @@ class CmmMainWindow(QMainWindow):
         right_layout = QVBoxLayout(right_box)
         right_layout.setContentsMargins(0, 0, 0, 0)
         table_header = QHBoxLayout()
-        table_header.addWidget(QLabel("Result table:"))
+        table_header.addWidget(_role_label("Result table", "sectionLabel"))
         table_header.addStretch(1)
         self.production_show_all_check = QCheckBox("Show all reactions")
         self.production_show_all_check.setToolTip(
@@ -1475,22 +1759,16 @@ class CmmMainWindow(QMainWindow):
         form = QVBoxLayout(controls)
 
         # Row 1: target product + method.
-        pick_row = QHBoxLayout()
-        pick_row.addWidget(QLabel("Target product:"))
         self.sd_product_combo = QComboBox()
-        self.sd_product_combo.setMinimumWidth(150)
         self.sd_product_combo.setToolTip(
             "Exchange reaction of the target product to couple to growth"
         )
-        pick_row.addWidget(self.sd_product_combo, 1)
-        pick_row.addWidget(QLabel("Method:"))
         self.sd_method_combo = QComboBox()
         self.sd_method_combo.addItems(["optknock", "robustknock"])
         self.sd_method_combo.setToolTip(
             "OptKnock maximizes product at max growth (optimistic); RobustKnock keeps only "
             "designs that guarantee product at max growth (worst case)."
         )
-        pick_row.addWidget(self.sd_method_combo)
         # Aeration is a property of the design search, not of whichever tab was last used.
         # optknock/robustknock accepted no condition before 0.4.0, so a run intended to be
         # anaerobic silently returned an aerobic design — the defect that put an aerobic
@@ -1501,25 +1779,33 @@ class CmmMainWindow(QMainWindow):
             "Aeration the design is searched under, passed as a Condition to "
             "optknock/robustknock and recorded in the result's provenance."
         )
-        pick_row.addWidget(self.sd_anaerobic_combo)
-        form.addLayout(pick_row)
-
-        # Row 2: search limits + run.
-        limit_row = QHBoxLayout()
-        limit_row.addWidget(QLabel("max KOs:"))
         self.sd_max_ko_spin = QSpinBox()
         self.sd_max_ko_spin.setRange(1, 6)
         self.sd_max_ko_spin.setValue(3)
         self.sd_max_ko_spin.setToolTip(
             "Maximum number of reaction knockouts per design"
         )
-        limit_row.addWidget(self.sd_max_ko_spin)
-        limit_row.addWidget(QLabel("solutions:"))
         self.sd_max_sol_spin = QSpinBox()
         self.sd_max_sol_spin.setRange(1, 20)
         self.sd_max_sol_spin.setValue(5)
         self.sd_max_sol_spin.setToolTip("Maximum number of designs to enumerate")
-        limit_row.addWidget(self.sd_max_sol_spin)
+        form.addLayout(
+            _field_grid(
+                [
+                    [
+                        ("Target product:", self.sd_product_combo),
+                        ("Method:", self.sd_method_combo),
+                    ],
+                    [
+                        ("Aeration:", self.sd_anaerobic_combo),
+                        ("Max knockouts:", self.sd_max_ko_spin),
+                    ],
+                    [None, ("Solutions:", self.sd_max_sol_spin)],
+                ],
+                field_width=150,
+            )
+        )
+        limit_row = QHBoxLayout()
         self.sd_run_btn = QPushButton("Run design")
         self.sd_run_btn.clicked.connect(self.run_strain_design)
         limit_row.addWidget(self.sd_run_btn)
@@ -1527,9 +1813,10 @@ class CmmMainWindow(QMainWindow):
         form.addLayout(limit_row)
         layout.addWidget(controls)
 
-        self.sd_summary = QLabel(
+        self.sd_summary = _role_label(
             "OptKnock/RobustKnock search knockout sets that couple product to growth. "
-            "Needs a MILP solver (Gurobi/CPLEX)."
+            "Needs a MILP solver (Gurobi/CPLEX).",
+            "summary",
         )
         self.sd_summary.setWordWrap(True)
         layout.addWidget(self.sd_summary)
@@ -1628,52 +1915,39 @@ class CmmMainWindow(QMainWindow):
         )
         controls_layout = QVBoxLayout(controls)
 
-        selectors = QHBoxLayout()
-        selectors.addWidget(QLabel("Target (scanned):"))
         self.fr_target_combo = QComboBox()
         self.fr_target_combo.setEditable(True)
         self.fr_target_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.fr_target_combo.setMinimumWidth(160)
         self.fr_target_combo.setToolTip(
             "Reaction whose flux is fixed at each step of the scan"
         )
         self.fr_target_combo.currentTextChanged.connect(self._on_fr_target_changed)
-        selectors.addWidget(self.fr_target_combo, 1)
-        selectors.addWidget(QLabel("Response (maximized):"))
         self.fr_response_combo = QComboBox()
         self.fr_response_combo.setEditable(True)
         self.fr_response_combo.setInsertPolicy(QComboBox.NoInsert)
-        self.fr_response_combo.setMinimumWidth(160)
         self.fr_response_combo.setToolTip(
             "Reaction maximized at each step. '(objective)' gives the robustness reading; "
             "a product exchange gives the production reading."
         )
-        selectors.addWidget(self.fr_response_combo, 1)
-        controls_layout.addLayout(selectors)
 
-        options = QHBoxLayout()
-        options.addWidget(QLabel("Steps:"))
         self.fr_steps_spin = QSpinBox()
         self.fr_steps_spin.setRange(2, 200)
         self.fr_steps_spin.setValue(20)
-        options.addWidget(self.fr_steps_spin)
 
-        options.addWidget(QLabel("Min growth (% of wild type):"))
         self.fr_growth_spin = QDoubleSpinBox()
         self.fr_growth_spin.setRange(0.0, 100.0)
         self.fr_growth_spin.setValue(0.0)
         self.fr_growth_spin.setSingleStep(5.0)
+        self.fr_growth_spin.setSuffix(" %")
         self.fr_growth_spin.setToolTip(
             "Hold biomass at this fraction of the wild-type optimum across the scan. "
             "0 = unconstrained, which for a product response returns the theoretical "
             "ceiling of a non-growing cell."
         )
-        options.addWidget(self.fr_growth_spin)
 
         # The range is always shown and always editable. There is no auto/manual toggle: the
         # boxes are filled with the target's detected feasible interval whenever the target
         # changes, so "auto" and "manual" would hold the same numbers until you edit them.
-        options.addWidget(QLabel("Range min:"))
         self.fr_min_spin = QDoubleSpinBox()
         self.fr_min_spin.setRange(-1e6, 1e6)
         self.fr_min_spin.setDecimals(3)
@@ -1681,32 +1955,48 @@ class CmmMainWindow(QMainWindow):
             "Lowest enforced target flux. Filled with the target's feasible minimum; edit to "
             "scan a narrower window, or past its bounds as a what-if."
         )
-        options.addWidget(self.fr_min_spin)
-        options.addWidget(QLabel("max:"))
         self.fr_max_spin = QDoubleSpinBox()
         self.fr_max_spin.setRange(-1e6, 1e6)
         self.fr_max_spin.setDecimals(3)
-        options.addWidget(self.fr_max_spin)
 
-        self.fr_detect_btn = QPushButton("Detect range")
+        grid = _field_grid(
+            [
+                [
+                    ("Target (scanned):", self.fr_target_combo),
+                    ("Response (maximized):", self.fr_response_combo),
+                ],
+                [
+                    ("Range min:", self.fr_min_spin),
+                    ("Range max:", self.fr_max_spin),
+                ],
+                [
+                    ("Steps:", self.fr_steps_spin),
+                    ("Min growth (of wild type):", self.fr_growth_spin),
+                ],
+            ],
+            field_width=170,
+        )
+        controls_layout.addLayout(grid)
+
+        actions = QHBoxLayout()
+        self.fr_run_btn = QPushButton("Run scan")
+        self.fr_run_btn.clicked.connect(self.run_flux_response)
+        actions.addWidget(self.fr_run_btn)
+        self.fr_detect_btn = _secondary(QPushButton("Detect range"))
         self.fr_detect_btn.setToolTip(
             "Reset min/max to the full flux interval this reaction can carry in the current "
             "medium (FVA with the objective unconstrained)"
         )
         self.fr_detect_btn.clicked.connect(self._prefill_fr_range)
-        options.addWidget(self.fr_detect_btn)
-
-        self.fr_run_btn = QPushButton("Run scan")
-        self.fr_run_btn.clicked.connect(self.run_flux_response)
-        options.addWidget(self.fr_run_btn)
-        options.addStretch(1)
-        controls_layout.addLayout(options)
+        actions.addWidget(self.fr_detect_btn)
+        actions.addStretch(1)
+        controls_layout.addLayout(actions)
         layout.addWidget(controls)
 
-        self.fr_summary = QLabel(
-            "Pick a target reaction and run the scan to see how the response follows it."
+        self.fr_summary = _role_label(
+            "Pick a target reaction and run the scan to see how the response follows it.",
+            "summary",
         )
-        self.fr_summary.setFont(QFont("", 13, QFont.Bold))
         self.fr_summary.setWordWrap(True)
         self.fr_summary.setTextFormat(Qt.RichText)
         layout.addWidget(self.fr_summary)
@@ -1715,6 +2005,11 @@ class CmmMainWindow(QMainWindow):
         self.fr_canvas_holder = QVBoxLayout()
         holder = QWidget()
         holder.setLayout(self.fr_canvas_holder)
+        self._add_plot_placeholder(
+            self.fr_canvas_holder,
+            "flux_response",
+            "Run the scan to plot the response flux against the enforced target flux.",
+        )
         results.addWidget(holder)
         self._flux_response_canvas = None
         self._flux_response_toolbar = None
@@ -1722,7 +2017,7 @@ class CmmMainWindow(QMainWindow):
         right_box = QWidget()
         right_layout = QVBoxLayout(right_box)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(QLabel("Scan points:"))
+        right_layout.addWidget(_role_label("Scan points", "sectionLabel"))
         self.fr_table = QTableWidget(0, 4)
         self.fr_table.setHorizontalHeaderLabels(
             ["Target flux", "Response flux", "Biomass flux", "Status"]
@@ -1736,7 +2031,9 @@ class CmmMainWindow(QMainWindow):
         # curve is concave piecewise linear in the enforced flux, so the exact answer is the
         # list of intervals of constant shadow price and the boundary where it turns
         # negative — not an argmin over finite differences of whatever grid was scanned.
-        phase_label = QLabel("Response phases (intervals of constant shadow price):")
+        phase_label = _role_label(
+            "Response phases (intervals of constant shadow price)", "sectionLabel"
+        )
         phase_label.setToolTip(
             "Each phase is one linear piece of the response curve. The shadow price is the "
             "exact d(response)/d(target) on that piece, read from the LP dual, so it does "
@@ -1766,9 +2063,8 @@ class CmmMainWindow(QMainWindow):
 
         controls = QGroupBox("Random flux sampling")
         controls_layout = QVBoxLayout(controls)
+        controls_layout.setSpacing(10)
 
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Mode:"))
         self.sample_mode_combo = QComboBox()
         self.sample_mode_combo.addItems(["uniform", "around a reference"])
         self.sample_mode_combo.setToolTip(
@@ -1776,94 +2072,57 @@ class CmmMainWindow(QMainWindow):
             "reaction to a window around a predicted flux state first."
         )
         self.sample_mode_combo.currentTextChanged.connect(self._on_sample_mode_changed)
-        row1.addWidget(self.sample_mode_combo)
 
         # These two only mean anything in "around a reference" mode, so they are disabled —
         # labels included — in uniform mode rather than sitting there inviting input.
         self.sample_reference_label = QLabel("Reference:")
-        row1.addWidget(self.sample_reference_label)
         self.sample_reference_combo = QComboBox()
         self.sample_reference_combo.addItems(["pfba", "fba"])
         self.sample_reference_combo.setToolTip(
             "Which predicted flux state the sampling windows are centred on"
         )
-        row1.addWidget(self.sample_reference_combo)
 
-        self.sample_window_label = QLabel("window ±%:")
-        row1.addWidget(self.sample_window_label)
+        self.sample_window_label = QLabel("Window ±%:")
         self.sample_window_spin = QDoubleSpinBox()
         self.sample_window_spin.setRange(1.0, 100.0)
         self.sample_window_spin.setValue(20.0)
         self.sample_window_spin.setToolTip(
             "Half-width of the window around each reference flux, as a percentage"
         )
-        row1.addWidget(self.sample_window_spin)
-        row1.addStretch(1)
-        controls_layout.addLayout(row1)
-        self._on_sample_mode_changed(self.sample_mode_combo.currentText())
 
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Samples:"))
         self.sample_n_spin = QSpinBox()
         self.sample_n_spin.setRange(10, 100000)
         self.sample_n_spin.setValue(1000)
-        row2.addWidget(self.sample_n_spin)
 
-        row2.addWidget(QLabel("Sampler:"))
         self.sample_method_combo = QComboBox()
         self.sample_method_combo.addItems(["optgp", "achr"])
         self.sample_method_combo.setToolTip(
             "optgp needs a large sample count to mix; achr converges better for small runs"
         )
-        row2.addWidget(self.sample_method_combo)
 
-        row2.addWidget(QLabel("Thinning:"))
         self.sample_thinning_spin = QSpinBox()
         self.sample_thinning_spin.setRange(1, 10000)
         self.sample_thinning_spin.setValue(100)
         self.sample_thinning_spin.setToolTip(
             "Keep every nth iterate to reduce autocorrelation between samples"
         )
-        row2.addWidget(self.sample_thinning_spin)
 
-        row2.addWidget(QLabel("Seed:"))
         self.sample_seed_spin = QSpinBox()
         self.sample_seed_spin.setRange(0, 2**31 - 1)
         self.sample_seed_spin.setValue(0)
         self.sample_seed_spin.setToolTip(
             "The same seed reproduces the same samples exactly"
         )
-        row2.addWidget(self.sample_seed_spin)
 
-        row2.addWidget(QLabel("Show top:"))
         self.sample_top_spin = QSpinBox()
         self.sample_top_spin.setRange(1, 40)
         self.sample_top_spin.setValue(8)
         self.sample_top_spin.setToolTip(
             "How many of the most variable reactions to draw in the figure"
         )
-        row2.addWidget(self.sample_top_spin)
-
-        self.sample_run_btn = QPushButton("Run sampling")
-        self.sample_run_btn.clicked.connect(self.run_sampling)
-        row2.addWidget(self.sample_run_btn)
-
-        # The table summarizes; the ensemble itself is the primary data, so it gets its own
-        # export rather than being reachable only through File > Export Table.
-        self.sample_export_btn = QPushButton("Export samples…")
-        self.sample_export_btn.setToolTip(
-            "Write every drawn sample to CSV: one row per sample, one column per reaction"
-        )
-        self.sample_export_btn.setEnabled(False)
-        self.sample_export_btn.clicked.connect(self.export_sampling_samples)
-        row2.addWidget(self.sample_export_btn)
-        row2.addStretch(1)
-        controls_layout.addLayout(row2)
 
         # Optional knockouts: sampling a deletion strain answers "what does this mutant's
         # flux space look like", which a wild-type ensemble cannot. Empty = wild type.
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("Knockouts (optional) — level:"))
         self.sample_ko_level_combo = QComboBox()
         self.sample_ko_level_combo.addItems(["reaction", "gene"])
         self.sample_ko_level_combo.setToolTip(
@@ -1872,19 +2131,62 @@ class CmmMainWindow(QMainWindow):
         self.sample_ko_level_combo.currentTextChanged.connect(
             lambda level: self._ko_populate("sample_ko", level)
         )
-        row3.addWidget(self.sample_ko_level_combo)
-        row3.addStretch(1)
-        controls_layout.addLayout(row3)
+
+        controls_layout.addLayout(
+            _field_grid(
+                [
+                    [
+                        ("Mode:", self.sample_mode_combo),
+                        (self.sample_reference_label, self.sample_reference_combo),
+                        (self.sample_window_label, self.sample_window_spin),
+                    ],
+                    [
+                        ("Samples:", self.sample_n_spin),
+                        ("Sampler:", self.sample_method_combo),
+                        ("Thinning:", self.sample_thinning_spin),
+                    ],
+                    [
+                        ("Seed:", self.sample_seed_spin),
+                        ("Show top:", self.sample_top_spin),
+                        ("Knockout level:", self.sample_ko_level_combo),
+                    ],
+                ]
+            )
+        )
+        self._on_sample_mode_changed(self.sample_mode_combo.currentText())
+
+        controls_layout.addWidget(
+            _role_label(
+                "Knockouts (optional — leave empty for the wild type)", "sectionLabel"
+            )
+        )
         controls_layout.addLayout(self._build_ko_picker("sample_ko", max_height=110))
+
+        actions = QHBoxLayout()
+        self.sample_run_btn = QPushButton("Run sampling")
+        self.sample_run_btn.clicked.connect(self.run_sampling)
+        actions.addWidget(self.sample_run_btn)
+
+        # The table summarizes; the ensemble itself is the primary data, so it gets its own
+        # export rather than being reachable only through File > Export Table.
+        self.sample_export_btn = _secondary(QPushButton("Export samples…"))
+        self.sample_export_btn.setToolTip(
+            "Write every drawn sample to CSV: one row per sample, one column per reaction"
+        )
+        self.sample_export_btn.setEnabled(False)
+        self.sample_export_btn.clicked.connect(self.export_sampling_samples)
+        actions.addWidget(self.sample_export_btn)
+        actions.addStretch(1)
+        controls_layout.addLayout(actions)
 
         layout.addWidget(controls)
         self._sampling_result = None
 
-        self.sample_summary = QLabel(
+        self.sample_summary = _role_label(
             "Sampling shows how much a flux can vary across equally valid solutions — "
-            "run it to see which predictions are forced and which are one of many."
+            "run it to see which predictions are forced and which are one of many.",
+            "summary",
         )
-        self.sample_summary.setFont(QFont("", 13, QFont.Bold))
         self.sample_summary.setWordWrap(True)
         self.sample_summary.setTextFormat(Qt.RichText)
         layout.addWidget(self.sample_summary)
@@ -1893,6 +2195,11 @@ class CmmMainWindow(QMainWindow):
         self.sample_canvas_holder = QVBoxLayout()
         holder = QWidget()
         holder.setLayout(self.sample_canvas_holder)
+        self._add_plot_placeholder(
+            self.sample_canvas_holder,
+            "sampling",
+            "Run sampling to plot the flux distributions of the most variable reactions.",
+        )
         results.addWidget(holder)
         self._sampling_canvas = None
         self._sampling_toolbar = None
@@ -1900,7 +2207,7 @@ class CmmMainWindow(QMainWindow):
         right_box = QWidget()
         right_layout = QVBoxLayout(right_box)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(QLabel("Per-reaction statistics:"))
+        right_layout.addWidget(_role_label("Per-reaction statistics", "sectionLabel"))
         self.sample_table = QTableWidget(0, 6)
         self.sample_table.setHorizontalHeaderLabels(
             ["Reaction", "Mean", "Std", "Min", "Median", "Max"]
@@ -2258,14 +2565,11 @@ class CmmMainWindow(QMainWindow):
         )
         controls_layout = QVBoxLayout(controls)
 
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Method:"))
         self.comparison_method_combo = QComboBox()
         self.comparison_method_combo.addItems(["MOMA (L2)", "MOMA (L1)", "ROOM"])
         self.comparison_method_combo.currentTextChanged.connect(
             self._on_comparison_method_changed
         )
-        row.addWidget(self.comparison_method_combo)
         # Shlomi et al. publish two tolerance pairs for two different questions, and the
         # choice is not cosmetic: 531 vs 401 switches over the same 35 knockouts.
         self.room_use_case_combo = QComboBox()
@@ -2275,7 +2579,6 @@ class CmmMainWindow(QMainWindow):
             "ROOM tolerance pair (Shlomi et al. 2005): flux_prediction δ=0.03 ε=1e-3, "
             "lethality δ=0.1 ε=1e-2. Ignored by MOMA."
         )
-        row.addWidget(self.room_use_case_combo)
         self.room_linear_check = QCheckBox("LP relaxation")
         self.room_linear_check.setToolTip(
             "Use the LP relaxation of ROOM instead of the full MILP. Much faster for "
@@ -2283,8 +2586,6 @@ class CmmMainWindow(QMainWindow):
             "the switch count."
         )
         self.room_linear_check.setEnabled(False)
-        row.addWidget(self.room_linear_check)
-        row.addWidget(QLabel("Reference template:"))
         self.template_combo = QComboBox()
         # pFBA first, and therefore the default: `reference_flux` defaults to "pfba" too, so
         # the GUI and the Python API no longer disagree about the reference state. FBA is
@@ -2301,32 +2602,22 @@ class CmmMainWindow(QMainWindow):
         # one exists so they cannot be picked.
         self._style_disabled_items(self.template_combo)
         self._refresh_comparison_templates()
-        row.addWidget(self.template_combo)
-        row.addWidget(QLabel("Knockout level:"))
         self.ko_level_combo = QComboBox()
         self.ko_level_combo.addItems(["reaction", "gene"])
         self.ko_level_combo.setToolTip(
             "Knock out reactions, or genes (resolved to reactions via GPR)"
         )
         self.ko_level_combo.currentTextChanged.connect(self._populate_ko_list)
-        row.addWidget(self.ko_level_combo)
-        row.addStretch(1)
-        controls_layout.addLayout(row)
 
-        # Row 2: the optional batch product and the single-run significance threshold.
-        opts = QHBoxLayout()
-        opts.addWidget(QLabel("Batch product (optional):"))
         self.batch_product_combo = QComboBox()
         self.batch_product_combo.setMinimumWidth(140)
         self.batch_product_combo.setToolTip(
             "Optional. When set, the Batch table adds the product's wild-type and post-knockout "
             "flux columns."
         )
-        opts.addWidget(self.batch_product_combo, 1)
         # Significant-change threshold for the single-run table: a reaction is shown only when
         # |perturbed - reference| exceeds this fraction of |reference| (plus a small floor).
         # This matches ROOM's own significance criterion and hides alternate-optimum drift.
-        opts.addWidget(QLabel("Significant change ≥"))
         self.comparison_threshold_spin = QDoubleSpinBox()
         self.comparison_threshold_spin.setRange(0.0, 100.0)
         self.comparison_threshold_spin.setSingleStep(1.0)
@@ -2339,12 +2630,38 @@ class CmmMainWindow(QMainWindow):
         self.comparison_threshold_spin.valueChanged.connect(
             self._render_comparison_table
         )
-        opts.addWidget(self.comparison_threshold_spin)
-        controls_layout.addLayout(opts)
+        # The ROOM-only options sit beside the method they modify, in one cell.
+        room_cell = QWidget()
+        room_row = QHBoxLayout(room_cell)
+        room_row.setContentsMargins(0, 0, 0, 0)
+        room_row.addWidget(self.room_use_case_combo, 1)
+        room_row.addWidget(self.room_linear_check)
+        self.room_use_case_combo.setMinimumWidth(130)
+        controls_layout.addLayout(
+            _field_grid(
+                [
+                    [
+                        ("Method:", self.comparison_method_combo),
+                        ("ROOM tolerance:", room_cell),
+                    ],
+                    [
+                        ("Reference template:", self.template_combo),
+                        ("Knockout level:", self.ko_level_combo),
+                    ],
+                    [
+                        ("Significant change ≥", self.comparison_threshold_spin),
+                        ("Batch product (optional):", self.batch_product_combo),
+                    ],
+                ],
+                field_width=150,
+            )
+        )
 
-        # Row 3: the knock-out actions.
+        controls_layout.addWidget(_role_label("Knockout targets", "sectionLabel"))
+        controls_layout.addLayout(self._build_ko_picker("ko"))
+
+        # The knock-out actions close the card: set up above, then run.
         row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Knock out:"))
         run_btn = QPushButton("Run (selected as one KO)")
         run_btn.setToolTip("MOMA/ROOM with all selected targets knocked out together")
         run_btn.clicked.connect(self.run_comparison)
@@ -2354,7 +2671,7 @@ class CmmMainWindow(QMainWindow):
             "targets, or all targets of this level when none are selected."
         )
         batch_btn.clicked.connect(self.run_batch_comparison)
-        self.cmp_map_btn = QPushButton("Show on flux map")
+        self.cmp_map_btn = _secondary(QPushButton("Show on flux map"))
         self.cmp_map_btn.setEnabled(False)
         self.cmp_map_btn.setToolTip(
             "Draw the perturbed flux distribution from the last single run on the map."
@@ -2365,13 +2682,12 @@ class CmmMainWindow(QMainWindow):
         row2.addWidget(self.cmp_map_btn)
         row2.addStretch(1)
         controls_layout.addLayout(row2)
-
-        controls_layout.addLayout(self._build_ko_picker("ko"))
         layout.addWidget(controls)
 
-        self.comparison_summary = QLabel(
+        self.comparison_summary = _role_label(
             "Pick a reference template (FBA/pFBA/LAD/E-Flux2), a knockout level (reaction/gene), "
-            "one or more targets, and a method to predict the perturbed flux state."
+            "one or more targets, and a method to predict the perturbed flux state.",
+            "summary",
         )
         self.comparison_summary.setWordWrap(True)
         layout.addWidget(self.comparison_summary)
@@ -2415,21 +2731,21 @@ class CmmMainWindow(QMainWindow):
 
         mid = QVBoxLayout()
         mid.addStretch(1)
-        add_btn = QPushButton("Add →")
+        add_btn = _secondary(QPushButton("Add →"))
         add_btn.setToolTip("Add the highlighted targets to the knockout set")
         add_btn.clicked.connect(
             lambda _=False, p=prefix: self._ko_add(
                 p, [i.text() for i in getattr(self, f"{p}_available").selectedItems()]
             )
         )
-        remove_btn = QPushButton("← Remove")
+        remove_btn = _secondary(QPushButton("← Remove"))
         remove_btn.setToolTip("Remove the highlighted targets from the knockout set")
         remove_btn.clicked.connect(
             lambda _=False, p=prefix: self._ko_remove(
                 p, [i.text() for i in getattr(self, f"{p}_selected").selectedItems()]
             )
         )
-        clear_btn = QPushButton("Clear")
+        clear_btn = _secondary(QPushButton("Clear"))
         clear_btn.setToolTip("Empty the knockout set")
         clear_btn.clicked.connect(lambda _=False, p=prefix: self._ko_clear(p))
         mid.addWidget(add_btn)
@@ -2439,7 +2755,9 @@ class CmmMainWindow(QMainWindow):
         picker.addLayout(mid)
 
         right = QVBoxLayout()
-        selected_label = QLabel("Selected (0):")
+        selected_label = _role_label("Selected (0):", "hint")
+        # Matches the search box's height so both lists start on the same line.
+        selected_label.setMinimumHeight(search.sizeHint().height())
         right.addWidget(selected_label)
         selected = QListWidget()
         selected.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -2931,6 +3249,8 @@ class CmmMainWindow(QMainWindow):
     def _build_simulation_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        controls_box = QGroupBox("Flux balance analysis (FBA / pFBA / FVA)")
+        controls_layout = QVBoxLayout(controls_box)
         media_row = QHBoxLayout()
         media_row.addWidget(QLabel("Medium:"))
         self.medium_combo = QComboBox()
@@ -2945,12 +3265,13 @@ class CmmMainWindow(QMainWindow):
             self.medium_combo.setItemData(
                 _index, PRESET_MEDIA[_key].name, Qt.ToolTipRole
             )
+        self.medium_combo.setMinimumWidth(180)
         media_row.addWidget(self.medium_combo)
-        apply_medium_btn = QPushButton("Apply medium")
+        apply_medium_btn = _secondary(QPushButton("Apply medium"))
         apply_medium_btn.clicked.connect(self.apply_selected_medium)
         media_row.addWidget(apply_medium_btn)
         media_row.addStretch(1)
-        layout.addLayout(media_row)
+        controls_layout.addLayout(media_row)
 
         controls = QHBoxLayout()
         fba_btn = QPushButton("Run FBA")
@@ -2962,7 +3283,8 @@ class CmmMainWindow(QMainWindow):
         controls.addWidget(fba_btn)
         controls.addWidget(pfba_btn)
         controls.addWidget(fva_btn)
-        controls.addWidget(QLabel("fraction:"))
+        controls.addSpacing(8)
+        controls.addWidget(QLabel("FVA fraction:"))
         self.fva_fraction_spin = QDoubleSpinBox()
         self.fva_fraction_spin.setRange(0.0, 1.0)
         self.fva_fraction_spin.setSingleStep(0.1)
@@ -2973,17 +3295,20 @@ class CmmMainWindow(QMainWindow):
         controls.addWidget(self.fva_fraction_spin)
         # Objective on top, pFBA's minimal-total-flux directly beneath it (previously only in
         # the easy-to-miss status bar).
+        controls.addStretch(1)
+        controls_layout.addLayout(controls)
+        layout.addWidget(controls_box)
+
+        # The read-out sits under the card in the same callout every other tab uses for its
+        # result sentence; pFBA's minimal total flux is a second line inside it.
         obj_box = QVBoxLayout()
-        obj_box.setSpacing(0)
-        self.objective_label = QLabel("Objective: —")
-        self.objective_label.setFont(QFont("", 13, QFont.Bold))
-        self.pfba_total_label = QLabel("")
-        self.pfba_total_label.setStyleSheet("color: #5c6b7e; font-size: 11px;")
+        obj_box.setSpacing(2)
+        self.objective_label = _role_label("Objective: —", "summary")
+        self.pfba_total_label = _role_label("", "hint")
+        self.pfba_total_label.setVisible(False)
         obj_box.addWidget(self.objective_label)
         obj_box.addWidget(self.pfba_total_label)
-        controls.addStretch(1)
-        controls.addLayout(obj_box)
-        layout.addLayout(controls)
+        layout.addLayout(obj_box)
 
         # FBA and pFBA fluxes live in separate columns so running pFBA adds to — rather than
         # overwrites — the FBA result and the two can be compared side by side.
@@ -3001,6 +3326,15 @@ class CmmMainWindow(QMainWindow):
         return tab
 
     @staticmethod
+    def _file_row() -> QVBoxLayout:
+        """A load button with the loaded file's caption on the line beneath it."""
+
+        row = QVBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        return row
+
+    @staticmethod
     def _stage_box(title: str, explanation: str) -> tuple[QGroupBox, QFormLayout]:
         """A parameter group that says what stage it configures before listing its fields.
 
@@ -3016,9 +3350,7 @@ class CmmMainWindow(QMainWindow):
         # tight enough that the column still fits a laptop window without scrolling.
         outer.setContentsMargins(12, 6, 12, 6)
         outer.setSpacing(5)
-        caption = QLabel(explanation)
-        caption.setWordWrap(True)
-        caption.setStyleSheet("color: #5a6b80; font-size: 11px;")
+        caption = _flowing(_role_label(explanation, "hint"))
         outer.addWidget(caption)
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -3049,6 +3381,13 @@ class CmmMainWindow(QMainWindow):
                 field = form.itemAt(row, QFormLayout.FieldRole)
                 if field is not None and field.widget() is not None:
                     field.widget().setMaximumWidth(_FIELD_MAX_WIDTH)
+                    if isinstance(field.widget(), QComboBox):
+                        # Sized to its longest entry, a combo set the whole column's minimum
+                        # width; this lets it narrow (eliding) in a small window instead.
+                        field.widget().setSizeAdjustPolicy(
+                            QComboBox.AdjustToMinimumContentsLengthWithIcon
+                        )
+                        field.widget().setMinimumContentsLength(14)
         if not labels:
             return
         widest = 0
@@ -3081,12 +3420,13 @@ class CmmMainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(20)
 
-        intro = QLabel(
+        intro = _role_label(
             "Ranks knockouts by how well they move a <b>source</b> state toward a <b>target</b> one — "
             "a disease state back toward a healthy one, say. Hover any field for its published "
-            "value and what it controls."
+            "value and what it controls.",
+            "summary",
         )
-        intro.setWordWrap(True)
+        _flowing(intro)
         layout.addWidget(intro)
 
         # --- inputs -----------------------------------------------------------------------
@@ -3105,18 +3445,20 @@ class CmmMainWindow(QMainWindow):
             "never logged twice. Valcárcel et al. worked from log2 quantile-normalised data."
         )
         inputs_form.addRow("Expression scale:", self.revert_scale_combo)
-        source_row = QHBoxLayout()
-        source_btn = QPushButton("Load source CSV/TSV…")
+        # Button above its caption, not beside it: beside it, a narrow window squeezed the
+        # caption into one-word fragments ("not / load / ed").
+        source_row = self._file_row()
+        source_btn = _secondary(QPushButton("Load source CSV/TSV…"))
         source_btn.clicked.connect(lambda: self.load_revert_expression("source"))
-        self.revert_source_label = QLabel("not loaded")
-        source_row.addWidget(source_btn)
-        source_row.addWidget(self.revert_source_label, 1)
+        self.revert_source_label = _role_label("not loaded", "fileLabel")
+        source_row.addWidget(source_btn, 0, Qt.AlignLeft)
+        source_row.addWidget(self.revert_source_label)
         inputs_form.addRow("Source expression:", source_row)
 
-        target_row = QHBoxLayout()
-        target_btn = QPushButton("Load target CSV/TSV…")
+        target_row = self._file_row()
+        target_btn = _secondary(QPushButton("Load target CSV/TSV…"))
         target_btn.clicked.connect(lambda: self.load_revert_expression("target"))
-        self.revert_target_label = QLabel("not loaded")
+        self.revert_target_label = _role_label("not loaded", "fileLabel")
         # The caption names the sample columns, so it can be long; wrap it rather than let it
         # widen the stage column past the window and clip everything else in it.
         for caption_label in (self.revert_source_label, self.revert_target_label):
@@ -3125,20 +3467,24 @@ class CmmMainWindow(QMainWindow):
             caption_policy.setHeightForWidth(True)
             caption_policy.setHorizontalPolicy(QSizePolicy.Ignored)
             caption_label.setSizePolicy(caption_policy)
-        target_row.addWidget(target_btn)
-        target_row.addWidget(self.revert_target_label, 1)
+        target_row.addWidget(target_btn, 0, Qt.AlignLeft)
+        target_row.addWidget(self.revert_target_label)
         inputs_form.addRow("Target expression:", target_row)
 
         # Raw read counts for limma-voom only. RNA-seq needs two files per state: TPM above for
         # the within-sample iMAT classes, counts here for the between-group test.
-        self.revert_source_counts_label = QLabel("not loaded (limma-voom only)")
-        self.revert_target_counts_label = QLabel("not loaded (limma-voom only)")
+        self.revert_source_counts_label = _role_label(
+            "not loaded (limma-voom only)", "fileLabel"
+        )
+        self.revert_target_counts_label = _role_label(
+            "not loaded (limma-voom only)", "fileLabel"
+        )
         for role, label, caption in (
             ("source", self.revert_source_counts_label, "Source counts:"),
             ("target", self.revert_target_counts_label, "Target counts:"),
         ):
-            counts_row = QHBoxLayout()
-            counts_btn = QPushButton(f"Load {role} raw counts…")
+            counts_row = self._file_row()
+            counts_btn = _secondary(QPushButton(f"Load {role} raw counts…"))
             counts_btn.setToolTip(
                 "RNA-seq only: the raw integer read counts (not TPM, FPKM or CPM) of the same "
                 "samples, in the same column order, as the expression file. Read only when "
@@ -3147,9 +3493,9 @@ class CmmMainWindow(QMainWindow):
             counts_btn.clicked.connect(
                 lambda _checked=False, r=role: self.load_revert_counts(r)
             )
-            label.setWordWrap(True)
-            counts_row.addWidget(counts_btn)
-            counts_row.addWidget(label, 1)
+            _flowing(label)
+            counts_row.addWidget(counts_btn, 0, Qt.AlignLeft)
+            counts_row.addWidget(label)
             inputs_form.addRow(caption, counts_row)
         layout.addWidget(inputs_box)
 
@@ -3326,7 +3672,7 @@ class CmmMainWindow(QMainWindow):
         note_policy = self.revert_replicate_note.sizePolicy()
         note_policy.setHeightForWidth(True)
         self.revert_replicate_note.setSizePolicy(note_policy)
-        self.revert_replicate_note.setStyleSheet("color: #5a6b80; font-size: 11px;")
+        self.revert_replicate_note.setObjectName("hint")
         direction_form.addRow(self.revert_replicate_note)
         layout.addWidget(direction_box)
 
@@ -3419,6 +3765,9 @@ class CmmMainWindow(QMainWindow):
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         left_column = QWidget()
+        self._revert_left = left
+        self._revert_left_scroll = left_scroll
+        self._revert_left_column = left_column
         left_layout = QVBoxLayout(left_column)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(left_scroll, 1)
@@ -3432,10 +3781,14 @@ class CmmMainWindow(QMainWindow):
         left_layout.addWidget(self.revert_run_btn)
 
         results = QWidget()
+        # The ranking table and its summary need room to be read; below this the page
+        # scrolls sideways rather than squeezing them into a column of wrapped fragments.
+        results.setMinimumWidth(280)
         right = QVBoxLayout(results)
         right.setContentsMargins(0, 0, 0, 0)
-        self.revert_summary = QLabel(
-            "Load source and target expression files to rank normalization targets."
+        self.revert_summary = _role_label(
+            "Load source and target expression files to rank normalization targets.",
+            "summary",
         )
         self.revert_summary.setWordWrap(True)
         # Several wrapped lines (target, direction map, ε, candidates): without height-for-
@@ -3482,7 +3835,7 @@ class CmmMainWindow(QMainWindow):
         self.revert_results_tabs.addTab(self.revert_table, "Ranking")
         self.revert_results_tabs.addTab(epsilon_page, "ε per reaction")
         right.addWidget(self.revert_results_tabs, 1)
-        self.revert_export_btn = QPushButton("Export results…")
+        self.revert_export_btn = _secondary(QPushButton("Export results…"))
         self.revert_export_btn.setEnabled(False)
         self.revert_export_btn.setToolTip(
             "Write the last run to a new folder: ranking with rTS, bTS, mTS and wTS; the "
@@ -3600,6 +3953,7 @@ class CmmMainWindow(QMainWindow):
         self._fluxes_stale = False
         if getattr(self, "pfba_total_label", None) is not None:
             self.pfba_total_label.setText("")
+            self.pfba_total_label.setVisible(False)
         self.status_label.setText(f"Loaded model '{model.id}'.")
 
     def set_reaction_bounds(
@@ -3681,6 +4035,7 @@ class CmmMainWindow(QMainWindow):
         obj_text = f"{obj:.4g}" if obj is not None else "infeasible"
         self.objective_label.setText(f"Objective: {obj_text} ({solution.status})")
         self.pfba_total_label.setText("")  # FBA does not minimise total flux
+        self.pfba_total_label.setVisible(False)
         if obj is None or solution.status != "optimal":
             self.status_label.setText(
                 f"FBA status: {solution.status} — model may be infeasible."
@@ -3714,6 +4069,7 @@ class CmmMainWindow(QMainWindow):
         total = sum(abs(v) for v in self._fluxes.values())
         self.objective_label.setText(f"Objective: {growth_text} (pFBA)")
         self.pfba_total_label.setText(f"Minimal total flux: {total:.1f}")
+        self.pfba_total_label.setVisible(True)
         self.status_label.setText(f"pFBA complete (minimal total flux = {total:.1f}).")
         self._populate_flux_column()
         self._fill_sim_table()
@@ -4015,7 +4371,15 @@ class CmmMainWindow(QMainWindow):
             self.status_label.setText(f"Flux map failed: {html.escape(str(exc))}")
             return
         self._set_figure(self.map_canvas_holder, "map", fig)
-        self.status_label.setText(f"Flux map rendered — {source} ({note}).")
+        # Wheel zoom and drag pan without picking a toolbar mode, with nodes, strokes and
+        # labels that grow with the zoom. The first axes is the map; the colour bar follows.
+        self._map_navigator = MapNavigator(
+            self._map_canvas, self._map_toolbar, fig.axes[0]
+        )
+        self.status_label.setText(
+            f"Flux map rendered — {source} ({note}). Scroll to zoom, drag to pan, "
+            "Home to reset."
+        )
 
     def _on_product_changed(self, product: str) -> None:
         if not self._loading and product:
@@ -4031,6 +4395,9 @@ class CmmMainWindow(QMainWindow):
         plotting tab shares one implementation instead of repeating the teardown dance.
         """
 
+        placeholder = getattr(self, f"_{key}_placeholder", None)
+        if placeholder is not None:
+            placeholder.hide()
         canvas = getattr(self, f"_{key}_canvas", None)
         toolbar = getattr(self, f"_{key}_toolbar", None)
         if canvas is not None:
@@ -4044,14 +4411,45 @@ class CmmMainWindow(QMainWindow):
         # Figures are authored at 300 DPI for file export; render on screen at a lower DPI
         # so the canvas fits the panel instead of clipping.
         fig.set_dpi(100)
-        canvas = FigureCanvas(fig)
+        # The Qt canvas re-derives the DPI as ``device pixel ratio × _original_dpi``, and that
+        # still held the 300 DPI the figure was authored at: on a Retina screen the panel drew
+        # at 600 DPI, with text three times too large around a shrunken plot.
+        fig._original_dpi = 100
+        # The figures solve their margins once, at the size they were authored for print; in a
+        # panel that is narrower, an outside legend and the y label were cut off. A constrained
+        # layout re-solves on every resize. Figures carrying a colorbar laid out by
+        # tight_layout cannot switch engines, and keep the margins they were authored with.
+        try:
+            fig.set_layout_engine("constrained")
+        except RuntimeError:
+            pass
+        # A long title ("Production envelope — EX_succ_e (anaerobic) (min growth …)") ran off
+        # both edges of a half-width panel; wrapping lets it break onto a second line.
+        for text in [fig._suptitle, *(ax.title for ax in fig.axes)]:
+            if text is not None:
+                text.set_wrap(True)
+        canvas = _PanelCanvas(fig)
+        canvas.setMinimumSize(240, 200)
+        canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # A matplotlib toolbar gives interactive zoom/pan and a "Save the figure" button.
         toolbar = NavigationToolbar(canvas, self)
+        _rescalable_icons(toolbar)
+        toolbar.setIconSize(QSize(18, 18))
         holder.addWidget(toolbar)
         holder.addWidget(canvas)
         canvas.draw()
         setattr(self, f"_{key}_canvas", canvas)
         setattr(self, f"_{key}_toolbar", toolbar)
+
+    def _add_plot_placeholder(self, holder, key: str, text: str) -> None:
+        """Say what will appear in an empty plot area, instead of leaving a blank panel."""
+
+        placeholder = _role_label(text, "placeholder")
+        placeholder.setAlignment(Qt.AlignCenter)
+        placeholder.setWordWrap(True)
+        placeholder.setMinimumHeight(140)
+        holder.addWidget(placeholder)
+        setattr(self, f"_{key}_placeholder", placeholder)
 
     def _set_production_figure(self, fig) -> None:
         self._set_figure(self.production_canvas_holder, "production", fig)
@@ -4061,7 +4459,12 @@ class CmmMainWindow(QMainWindow):
 
         self.fseof_table.setColumnCount(len(labels))
         self.fseof_table.setHorizontalHeaderLabels(labels)
-        self.fseof_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        # The id column takes the slack; value columns fit their header, so a heading such as
+        # "Flux @ high enforce" is never clipped to "lux @ high enforc" in a narrow panel. The
+        # table scrolls sideways instead when the panel is too narrow for all of them.
+        header = self.fseof_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
         if tooltips:
             for i, tip in enumerate(tooltips):
                 header_item = self.fseof_table.horizontalHeaderItem(i)
