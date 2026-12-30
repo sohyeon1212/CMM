@@ -424,8 +424,6 @@ jobs:
               for line in milp_collection.read_text(encoding="utf-8").splitlines()
               if line.startswith("tests/") and "::" in line
           }
-          # 73 -> 72: fc07016 removed the Transform (A→B) GUI tab together with its one
-          # requires_qp test (test_transformation_tab_runs); the service tests remain.
           expected_marked_count = 72
           expected_milp = {
               "tests/test_strain_design.py::"
@@ -519,12 +517,8 @@ jobs:
           print(f"executed all {len(executed)} solver capability tests with no exceptions")
           PY
 
-      # The commands a reader copies out of the README are not covered by the unit suite: a
-      # change can keep every test green and still break the first thing a new user runs.
-      # SC-02's six-reaction model fits the restricted licence. SC-01's L2 MOMA on e_coli_core
-      # is 286 variables and fails under it — see the solver-licence table in README.md — so
-      # SC-01 runs here on its 26-reaction synthetic example; the e_coli_core example still
-      # needs a full licence.
+      # Exercise the example commands under the restricted license. The larger
+      # e_coli_core example requires a full license.
       - name: Run the documented small SC-01 example end to end
         run: |
           uv run --no-sync python examples/production-targets-small/prepare.py

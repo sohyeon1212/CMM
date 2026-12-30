@@ -521,8 +521,7 @@ def test_numeric_looking_gene_ids_keep_their_text_in_the_figures(bundle: Path) -
     assert report.report_html.is_file()
 
 
-# Two amplified candidates over a non-amplified tail whose last three scores tie: the case
-# Figure 2 used to flatten and the page used to leave unquantified.
+# The final three scores tie.
 SPLIT_RANKING = """target_id,score,rank,bTS,mTS,wTS
 PGI,35.93,1,0.1369,0.1312,-0.1369
 PFK,20.97,2,0.1041,0.1007,-0.1040
@@ -788,7 +787,6 @@ def test_report_states_reference_quality_and_the_target_genes_own_expression(
     assert "Reference state (v_ref)" in page
     assert "2 / 2 / 1 of 5" in page
     assert "<td>6 of 8</td>" in page and "<td>3 of 4</td>" in page
-    # The top table now says how the knocked-out gene itself is expressed.
     assert "<th>source class</th>" in page
     assert "<td>high</td>" in page and "<td>not measured</td>" in page
 

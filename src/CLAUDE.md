@@ -19,6 +19,9 @@ section for the call you are about to make.
 
 ## Quick commands
 
+The full sequence is in [repository conventions](../AGENTS.md#6-repository-conventions).
+The summary below omits the separate Ruff formatting check.
+
 ```bash
 # verify a change (all four must pass)
 QT_QPA_PLATFORM=offscreen uv run --frozen --all-extras pytest -q --cov=cmm --cov-branch --cov-fail-under=80
@@ -32,7 +35,7 @@ uv run --frozen --all-extras mypy src/cmm/core src/cmm/features src/cmm/omics sr
   dataclass with `to_frame()` and `run_provenance`. Export it, then add a contract in
   [`docs/VALIDATION.md`](../docs/VALIDATION.md).
 - **New shipped feature** → move it from `PLANNED_FEATURES` to `INCLUDED_FEATURES`.
-- **New canonical workflow** → [the tutorial](../docs/tutorials/adding-a-canonical-workflow.md);
+- **New canonical workflow** → [the tutorial](../docs/dev/adding-a-canonical-workflow.md);
   it needs its own schema id, renderer, validator, CLI boundary, and tests.
 - **GUI change** → `app/` only. A calculation there belongs in a service instead.
 
@@ -66,7 +69,7 @@ graph RL
 
 Arrows point to what a package imports; nothing points back. `core` imports none of the others,
 so treat `FluxState`, `TargetRanking`, and `run_provenance` as public contracts — a change there
-ripples through everything above. Layer rationale: [`docs/architecture.md`](../docs/architecture.md).
+ripples through everything above. Layer rationale: [`docs/dev/architecture.md`](../docs/dev/architecture.md).
 
 ## See also
 

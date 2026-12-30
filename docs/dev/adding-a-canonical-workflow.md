@@ -655,7 +655,7 @@ change that ships it:
 - add the goal and composition rules to `AGENTS.md` and `docs/scenarios/README.md`;
 - add the public config fields, result types, Python example, and CLI commands to
   `docs/agent-reference.md`;
-- document runtime ownership and data flow in `docs/architecture.md`;
+- document runtime ownership and data flow in `docs/dev/architecture.md`;
 - add numerical method and workflow/report integrity evidence to `docs/VALIDATION.md`;
 - add a concise user entry point to `README.md` and link the full scenario/tutorial;
 - update the feature roadmap without presenting a planned capability as available;
@@ -777,7 +777,7 @@ A new canonical workflow is complete only when every item below is true:
       unshipped feature.
 - [ ] Unit, composition, artifact-tampering, rendering, CLI, cross-platform R, and SC-01
       regression tests pass.
-- [ ] All four offscreen repository quality gates pass with branch coverage at or above 80%.
+- [ ] All four offscreen repository quality gates pass with combined statement and branch coverage of at least 80%.
 - [ ] `INCLUDED_FEATURES` and `docs/VALIDATION.md` are updated only after the complete contract
       above has shipped.
 
@@ -796,7 +796,7 @@ predictions remain *in silico* hypotheses until independently tested.
 - [Production publication layer](../../src/cmm/reporting/publication.py)
 - [Production R renderer](../../src/cmm/reporting/render_publication_figures.R)
 - [Scenario reporting contract](../scenarios/_reporting.md)
-- [Repository architecture](../architecture.md)
+- [Repository architecture](architecture.md)
 - [Public API reference](../agent-reference.md)
 - [Scientific and implementation validation](../VALIDATION.md)
-- [Clean-room policy](../clean-room-policy.md)
+- [Clean-room policy](clean-room-policy.md)

@@ -1,10 +1,11 @@
 # Changelog
 
+[0.5.0](#050--unreleased) · [0.4.0](#040--unreleased--breaking) · [0.3.0](#030--2026-07-10)
+
 ## 0.5.0 — unreleased
 
-The flux map, which shipped in 0.4.0 but could not be reached from the application,
-is now a working part of it. Numerical APIs and result semantics are additive in this release;
-obsolete internal planning documents are removed from the public source tree.
+The desktop app now exposes the flux map. This version also updates the analysis
+APIs and reporting tools.
 
 ### Added
 
@@ -20,8 +21,7 @@ obsolete internal planning documents are removed from the public source tree.
   report names the pipeline. The GUI's Revert tab offers **limma-voom (RNA-seq raw counts)** with
   source/target count-file pickers. New public functions: `cmm.omics.gene_directions_limma_voom`,
   `limma_voom_status`, `looks_like_counts`. Requires Bioconductor `edgeR` beside `limma`;
-  `renv.lock` now pins `edgeR` 4.0.16 (Bioconductor 3.18) with `locfit` 1.5-9.12, and the README
-  install line includes edgeR.
+  `renv.lock` now pins `edgeR` 4.0.16 (Bioconductor 3.18) with `locfit` 1.5-9.12.
 
 - **iMAT returns the max-active optimum by default (ADR-0007).** `imat(optimum="max_active")`
   holds the iMAT score at its optimum and re-solves for the most reactions carrying
@@ -63,8 +63,7 @@ obsolete internal planning documents are removed from the public source tree.
   ordinary t-test with BH-adjusted P < 0.05 left 21 changed reactions against the paper's 136.
   New public functions: `cmm.omics.gene_directions_limma`, `limma_status`,
   `LimmaUnavailableError`; new test marker `requires_limma`. `renv.lock` now also pins Bioconductor 3.18
-  `limma` 3.58.1 with `statmod` 1.5.2, `BiocManager` and `BiocVersion`, and the README gives the
-  install command for wheel-only users.
+  `limma` 3.58.1 with `statmod` 1.5.2, `BiocManager` and `BiocVersion`.
   The GUI's Revert tab offers the same test as **limma (moderated t-test)**, enabled with at
   least two replicates per side like the t-test; its P cutoff, P-value adjustment and minimum
   fold change apply, and an export records the R and limma versions.
@@ -415,9 +414,6 @@ obsolete internal planning documents are removed from the public source tree.
   designs so far, marked incomplete, instead of running to the end; pass `None`/`null` or a
   larger value to restore the unbounded behaviour. Where it terminated, a 1,440-reaction model
   took 4-5 minutes per search.
-- Internal planning ledgers, completion notes, and machine-specific analysis notes are no
-  longer part of the public source tree or source distribution. Generated SC-01 run bundles
-  remain user-owned analysis artifacts rather than release inputs.
 - CMM's public expansion is now **Constraint-based Metabolic Modeling** across package metadata,
   the README, citation metadata, documentation, and desktop title/header.
 - **The schematic carries a colorbar** instead of an `∝ |flux|` formula in the margin, drawn
@@ -429,14 +425,8 @@ obsolete internal planning documents are removed from the public source tree.
 
 ## 0.4.0 — unreleased · **BREAKING**
 
-A fidelity release. Five independent audits compared every implemented method against its
-original publication; this release acts on their findings. It changes reported numbers, removes
-one public parameter and one result field, and corrects documentation that overstated what the
-code does. **Results produced with 0.3.0 are not directly comparable and must be regenerated.**
-
-The scenario *documents* have been corrected. Any result produced by 0.3.0 — a saved run
-directory, an exported CSV, a figure — is stale and must be regenerated: the changes below move
-yields, design rankings, expression-derived fluxes and one result field's meaning.
+Version 0.4.0 changes numerical results and removes a public parameter and a result
+field. Regenerate affected 0.3.0 results before comparing versions.
 
 ### Breaking
 
@@ -659,43 +649,17 @@ yields, design rankings, expression-derived fluxes and one result field's meanin
   with **Edwards & Palsson (2000)** for its biomass (robustness) case; **Schneider et al.
   (2022)** for the `straindesign` package, which carries no citation of its own and must be
   cited alongside Burgard et al. (2003) and Tepper & Shlomi (2010).
-- Citations corrected: Kim et al. (2016)'s authors are **Kim MK, Lane A, Kelley JJ, Lun DS**;
-  Edwards et al. (2002)'s title is "Characterizing the metabolic phenotype: a phenotype phase
-  plane analysis"; **Orth, Thiele & Palsson (2010) contains no definition of shadow price or
-  reduced cost** and must not be cited for either. `transformation_targets` is documented as
-  *not* a CMM invention — both paths map to published Yizhak et al. (2013) methods — and
-  `flux_log_change` is marked explicitly as a CMM utility with no published source that must
-  not be cited to any paper. L2 MOMA is attributed to Segrè et al. (2002); the L1 variant,
-  which that paper does not contain, is described as COBRApy's linear variant with no citation
-  until a quotable source is obtained.
-- The README's Gurobi statement is corrected: the restricted license caps quadratic problems at
-  **200 variables** (not quadratic terms), a practical ceiling of roughly **100 reactions**, and
-  **L2 MOMA on `e_coli_core` (286 variables) already fails** under it — neither genome-scale nor
-  mixed-integer. `docs/VALIDATION.md` records the measured margin: the largest QP is E-Flux2 on
-  `e_coli_core` at **190 variables against the 200-variable cap**. `rmta_continuous` has no test
-  that solves its QP, so its README QP row is noted as unverified.
-- `docs/architecture.md` no longer lists flux sampling and flux-response analysis as roadmap
-  items; both ship, with method contracts, GUI tabs and figures. Dynamic FBA and
-  enzyme-constrained modeling remain roadmap.
-- Internal development notes no longer imply that unavailable private expression/model fixtures
-  are part of the public repository. No substitute data has been invented.
-- `CITATION.cff` carries an explicit `TODO` for the manuscript's final authors, ORCIDs and
-  release DOI. The organization-only author entry is not acceptable in the published record and
-  no names have been invented in its place.
+- Corrected author and title information for Kim et al. (2016) and Edwards et al.
+  (2002). Clarified the sources for MOMA and transformation analysis and identified
+  `flux_log_change` as a CMM utility.
+
+- Clarified how the restricted Gurobi license limits quadratic problems and
+  distinguished implemented features from planned work in the architecture guide.
 
 ### Removed
 
-- `test_data/LAD.py`, `test_data/Simulator.py`, `test_data/saved_map.png` and
-  `test_data/saved_map.svg`. They carried no author, licence or provenance header, their origin
-  is unknown, and `docs/clean-room-policy.md` forbids both copied source files and "copied
-  screenshots, icons, SVG maps, or bundled examples". Verified unreferenced before removal: the
-  two Python files import only each other and nothing in `src/` or `tests/` imports either; the
-  two map files have zero references anywhere in the repository; and `MANIFEST.in` ships only
-  `test_data/*.json`, so none was in the distribution. `test_data/e_coli_core.Core
-  metabolism.json` is kept — it is the Escher map used by `src/cmm/app/succinate_scenario.py`
-  and documented in `docs/TUTORIAL.md`. The files remain in git history; the LAD attribution
-  they supported is independently confirmed by Lee et al. (2012) and by Machado & Herrgård
-  (2014).
+- Removed legacy scripts and map images from `test_data/` because their provenance
+  and licensing were unclear. See the [implementation policy](docs/dev/clean-room-policy.md).
 
 ### Added
 
@@ -887,7 +851,7 @@ yields, design rankings, expression-derived fluxes and one result field's meanin
   numerical result objects.
 - Added direct COBRApy comparisons, the official MTA test topology, non-optional iJO1366
   checks, scientific sensitivity tests, and malformed-input/GUI-state regressions.
-- Added an 80% branch-coverage gate, Ruff formatting/linting, mypy checks for scientific
+- Added an 80% combined statement and branch coverage gate, Ruff formatting/linting, mypy checks for scientific
   services, citation validation, and locked-dependency vulnerability auditing.
 
 ### Reproducibility and distribution

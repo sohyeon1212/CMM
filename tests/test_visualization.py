@@ -27,7 +27,6 @@ from cmm.visualization import (
 SUCC = "EX_succ_e"
 BIOMASS = "Biomass_Ecoli_core"
 
-#: 0.4.0 removed ``aerobic=``; anaerobiosis is a Condition like any other constraint set.
 ANAEROBIC = Condition(
     name="anaerobic (O2 and CO2 uptake closed)",
     bounds=(

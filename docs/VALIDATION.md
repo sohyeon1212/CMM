@@ -1,14 +1,11 @@
 # Scientific validation and reproducibility
 
-This document defines what CMM 0.5.0 has been validated against, how to reproduce the
-evidence, and what the tests do not establish. A green test suite supports numerical and
-implementation correctness; it is not a substitute for experimental validation of a new
-biological target.
+This guide describes the checks for CMM 0.5.0, the evidence each check provides,
+and the limits of that evidence. Passing software tests does not establish the
+biological validity of a prediction.
 
-CMM source code, documentation, and test data are freely available under the MIT License at
-<https://github.com/jyryu3161/CMM>. For a Bioinformatics Application Note submission, archive
-the exact tagged release in Zenodo or an equivalent long-term repository and add its DOI to
-the README, `CITATION.cff`, and manuscript Availability and Implementation statement.
+See the [license](../LICENSE), [third-party notices](../THIRD_PARTY_NOTICES.md), and
+[citation metadata](../CITATION.cff) for attribution and reuse.
 
 The two optional repository skills are interfaces to the same numerical workflows, not sources of
 solver evidence. When AI assistance materially affects development, analysis, interpretation,
@@ -37,65 +34,25 @@ uv build
 uvx twine check dist/*
 ```
 
-The R commands are optional for Python-only use and require the matching `renv.lock`. Git
-checkouts, GitHub source archives, and the sdist include that lock; the Python wheel does not.
-Both Python distributions contain the R renderer itself. A wheel-only user can install compatible
-renderer packages, but exact publication reproduction requires the lock from the same release.
+The source checkout and source distribution include [renv.lock](../renv.lock).
+The wheel includes the R renderer but omits the lockfile. The lockfile records
+R 4.3.2 and package versions. It does not include per-package hashes.
 
-The general Python matrix executes the locked solver-neutral/GLPK environment on Linux
-(Python 3.10, 3.11, and 3.12), Windows 3.12, and macOS 3.12. It deselects exactly the tests
-marked `requires_qp` or `requires_miqp`; a separate Linux 3.12 job installs Gurobi plus the
-desktop dependencies and runs that complete marked universe with offscreen Qt. It also runs the
-exact unmarked MILP node that solves both OptKnock and RobustKnock and checks deterministic seed
-forwarding. The current audited solver collection therefore contains 73 marked tests plus that
-one explicit MILP test, with no exception. A collection/JUnit identity guard fails if an audited
-node is omitted, skipped, duplicated, or replaced without review.
+### What CI checks
 
-The solver job also restores locked R because the SC-02 tests render and validate real MIQP
-run bundles. Those workflow-contract tests use the six-reaction branched model, keeping both
-MIQP and MOMA within the restricted license's 200-variable quadratic limit. Genome-scale
-numerical checks remain separate from these orchestration and report tests.
+The GitHub repository defines the test suites in `.github/workflows/ci.yml`.
+The source distribution omits this file. The table summarizes the configuration.
+Check the CI logs for the results of a specific commit.
 
-A separate publication-report matrix restores `renv.lock`, prints and checks every locked
-package version, and runs `test_publication_reporting.py` and `test_transformation_reporting.py`
-on Ubuntu, macOS, and Windows. The
-lock records R 4.3.2, so archived package versions may compile when a matching binary is
-unavailable: Linux and macOS jobs install the graphics build libraries, and the Windows job
-provisions matching Rtools43. `ggplot2` itself declares `NeedsCompilation: no`; the relevant
-compiled packages are `ragg`, `systemfonts`, `textshaping`, and `svglite`. The matrix permits
-both repository binaries and source builds and tests the restored result; it does not force a
-source-only installation. The build toolchains prepare and support source fallback without
-claiming that every matrix run actually compiled a package.
+| Suite | Platforms | Checks |
+| --- | --- | --- |
+| General | Linux on Python 3.10–3.12, macOS and Windows on 3.12 | Runs the general tests excluding those marked `requires_qp` or `requires_miqp`. |
+| Restricted-license solver | Linux, macOS and Windows on Python 3.12 | Checks the marked collection plus a separate MILP test. Compares test identities with the JUnit results and rejects skips or missing tests. |
+| Publication reports | Linux, macOS and Windows on Python 3.12 | Restores the R environment, compares package versions with the lockfile, checks dependencies and runs the reporting suites. |
 
-The 80% branch-coverage requirement applies to the union of the public runtime surfaces, not to
-each capability-limited shard in isolation. The Linux 3.12 general job, restricted-license
-solver job, and locked-R publication job each upload their coverage data only after their tests
-pass. A final coverage job combines those three datasets and enforces `--fail-under=80`. It also
-depends on the complete cross-platform matrices, so combining coverage does not make an OS test
-optional. This partition preserves the solver-neutral matrix and exact R lock checks while
-preventing expected QP/MIQP deselection or R-package skips from being misreported as a product-
-wide coverage regression.
-
-The current `renv.lock` records exact versions and CRAN sources but has no per-package `Hash`
-fields. A clean renv 1.1.4 restore/snapshot audit did not provide a safe Hash-only round trip:
-the canonical snapshot omitted records that were not fully materialized in its isolated
-library. The lock therefore remains hashless rather than carrying hand-generated hashes.
-Regenerate hashes only from a complete R 4.3.2 project library and accept the result only when
-the package set and every R/package version are unchanged; until then, the three-OS complete
-version comparison is the explicit CI guard. That guard also parses every `Depends`, `Imports`,
-and `LinkingTo` entry, requires each hard dependency to be locked or supplied by base/recommended
-R, and requires the restored project's non-base package set to match the lock exactly. `renv`
-itself is locked, so CI permits no additional unpinned bootstrap package.
-
-QP/MIQP checks use small models that fit the bundled Gurobi restricted license
-(largest QP: 190 variables / 73 constraints, against that license's 200-variable limit for
-quadratic models); all 60 capability-marked nodes are required tests, not environment-dependent
-skips. The additional audited MILP node exercises OptKnock, RobustKnock, and explicit seed
-forwarding under the same license. That 10-variable QP margin is deliberate and narrow —
-enlarging the E-Flux2 test model beyond 100 reactions would make these tests require a full
-license. Genome-scale LP validation uses GLPK. Pytest's ten slowest durations are retained in
-every CI log as a lightweight runtime regression record; solver/model/license details remain
-part of result provenance.
+The coverage job requires all three matrices to pass. It combines the Linux
+Python 3.12 coverage data from each suite and applies an 80% minimum to statements
+and branches combined. The threshold applies to that combined result.
 
 ## Evidence matrix
 
@@ -173,8 +130,7 @@ Setting the scaling ratio to 1 in the implementation fails both tests while ever
 uniform-weight test still passes.
 
 Reference: Kim MK, Lane A, Kelley JJ, Lun DS (2016), *PLoS ONE* 11(6):e0157101,
-<https://doi.org/10.1371/journal.pone.0157101>. **Cite that author list.** "Kim, Woo, Choi" is
-a wrong author list for this paper and must not appear in any manuscript or docstring.
+<https://doi.org/10.1371/journal.pone.0157101>.
 E-Flux2 builds on E-Flux, Colijn et al. (2009), *PLoS Comput Biol* 5(8):e1000489,
 <https://doi.org/10.1371/journal.pcbi.1000489>.
 

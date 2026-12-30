@@ -1,13 +1,8 @@
 # Architecture decision records
 
-Decisions whose *why* is not recoverable from the code. Each record states what was decided,
-what it costs, and what a reader must not "fix" without reopening the decision.
-
-The first four are **recorded retrospectively**: the decisions were already in force and enforced by
-[`AGENTS.md`](../../AGENTS.md), [`docs/VALIDATION.md`](../VALIDATION.md), and the scenario
-documents. Writing them down moves the rationale out of prose and into a place an agent or a new
-contributor can find by asking "why is this like that?". The dates are the dates of the record,
-not of the original decision.
+Each record explains a design choice, its consequences, and when to revisit it.
+Follow the amendment links for later changes. Records 0001–0004 document earlier
+decisions retrospectively, so their dates indicate when the records were written.
 
 | ADR | Decision | Reopen if |
 |---|---|---|

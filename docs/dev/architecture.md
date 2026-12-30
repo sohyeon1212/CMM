@@ -1,7 +1,8 @@
 # Architecture
 
 CMM separates numerical services from the desktop interface. The Python API and GUI call the
-same functions, and result objects carry enough metadata to reproduce a run.
+same services. See [Run provenance](../VALIDATION.md#run-provenance) for the metadata
+recorded with results.
 
 ## Runtime layers
 
@@ -36,7 +37,7 @@ over the public services, not installed workflow APIs, CLI commands, or validate
 contributor adding another canonical workflow must define a separate schema id/version,
 renderer, validator, and public boundary rather than treating production-specific helpers as a
 generic engine. The complete extension sequence is in
-[Adding a canonical workflow to CMM](tutorials/adding-a-canonical-workflow.md).
+[Adding a canonical workflow to CMM](adding-a-canonical-workflow.md).
 
 ## State and data flow
 
@@ -93,13 +94,9 @@ decide to produce one.
 
 ## Scientific boundaries
 
-Implemented and tested services are enumerated in `cmm.features.INCLUDED_FEATURES`. **Flux
-sampling (`random_flux_sampling`, `reference_constrained_sampling`) and flux-response analysis
-(`flux_response`) are shipped**, with method contracts in `VALIDATION.md`, GUI tabs, and
-publication figures. The concrete `production_target_workflow` and `publication_reporting`
-services are also shipped; their presence does not imply a generic scenario-template engine,
-which remains excluded. Dynamic FBA and enzyme-constrained modeling remain roadmap items.
-`docs/feature-roadmap.md` holds the current split.
+The [feature inventory](../../src/cmm/features/__init__.py) separates implemented,
+planned, and excluded services. Planned work includes dynamic FBA, enzyme-constrained
+models, and automatic grouping constraints for FVSEOF. These are outside the 0.5.0 API.
 
 The following distinctions are intentional:
 
@@ -130,5 +127,5 @@ The following distinctions are intentional:
 - Sampling defaults to `processes=1` so a seeded run is bit-for-bit reproducible; parallel
   chains are seeded independently and provenance records which you got.
 
-See [VALIDATION.md](VALIDATION.md) for reference equations, test evidence, reproducibility
+See [VALIDATION.md](../VALIDATION.md) for reference equations, test evidence, reproducibility
 commands, and limitations.

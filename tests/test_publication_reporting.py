@@ -1715,7 +1715,6 @@ def test_renderer_decodes_subprocess_bytes_explicitly(tmp_path, monkeypatch):
             stderr=b"invalid byte: \xff",
         )
 
-    # The subprocess call now lives in the shared invoker, so that is where it is intercepted.
     monkeypatch.setattr(_rscript.shutil, "which", lambda _: "/fake/Rscript")
     monkeypatch.setattr(_rscript.subprocess, "run", fake_run)
     with pytest.raises(FigureRenderError) as raised:

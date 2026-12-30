@@ -50,8 +50,7 @@ def test_defaults_construct_and_follow_the_published_changed_set_size():
 
 
 def test_coupled_set_collapse_follows_the_perturbation_level():
-    # Coupled sets are defined on reactions, so the default must not demand them of a
-    # gene-level run — that combination used to make the default config unconstructible.
+    # The default configuration must also support gene-level runs.
     assert _config().candidates.collapse_for("gene") is False
     assert _config(perturbation="reaction").candidates.collapse_for("reaction") is True
     # An explicit setting still wins in the direction that is coherent.
@@ -856,8 +855,7 @@ def test_mta_run_skips_the_decomposition_with_a_reason(tmp_path, transformation_
         "artifacts"
     ]["score_decomposition"]
     assert entry["status"] == "skipped" and "only for rMTA" in entry["reason"]
-    # A Medium object used to be recorded as None, which the report printed as "model as
-    # loaded" although the run was constrained.
+    # The report must distinguish an explicit medium from the model defaults.
     provenance = json.loads((result.run_directory / "00_provenance.json").read_text())
     assert provenance["medium"] == "custom"
     assert provenance["medium_applied"]["applied"] == {"SUP_A": 10.0}

@@ -50,6 +50,6 @@ with the paper's on shared reactions from about 0.6 to 0.84–0.89 (Spearman).
 ## Source
 
 COBRA Toolbox `src/dataIntegration/transcriptomics/iMAT/iMAT.m`, `COBRA.tutorials`
-`analysis/rMTA/tutorial_rMTA.m` (behaviour only, per `docs/clean-room-policy.md`); Valcárcel et
+`analysis/rMTA/tutorial_rMTA.m` (behaviour only, per `docs/dev/clean-room-policy.md`); Valcárcel et
 al. 2019, Supplementary Data 2 and 4; reproduction notes in the project's preprocessing notes
 (Recon1 PC, Steps 14–16).

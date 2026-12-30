@@ -447,7 +447,7 @@ def test_batch_comparison_carries_one_provenance_block_for_the_screen(branched_m
         branched_model, reference, perturbations, method="moma_l2"
     )
 
-    # Still a list of rows: every caller written against the old return type keeps working.
+    # Preserve list compatibility for callers.
     assert isinstance(screen, BatchComparisonResult)
     assert isinstance(screen, list)
     assert len(screen) == len(perturbations)
@@ -609,7 +609,7 @@ def test_gurobi_net_fluxes_keep_reverse_flux(ecoli_core):
 
     try:
         ecoli_core.solver = "gurobi"
-    except Exception:  # noqa: BLE001 - no Gurobi licence on this machine
+    except Exception:  # noqa: BLE001
         pytest.skip("Gurobi is not usable here")
     solution = ecoli_core.optimize()
     fluxes = _gurobi_net_fluxes(ecoli_core)

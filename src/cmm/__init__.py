@@ -7,12 +7,7 @@ from cmm.core.media import Medium, MediumApplication
 from cmm.core.simulation import FluxRange, FluxSolution, FvaResult, fba, fva, pfba
 from cmm.features.response import ResponseLimit, ResponsePhase
 
-#: The top level carries the result *types* a caller has to name to annotate or unpack a
-#: result — the services themselves live in ``cmm.core``, ``cmm.features`` and ``cmm.omics``,
-#: which is the boundary ``docs/agent-reference.md`` documents. 0.4.0 adds ``FvaResult``
-#: (``fva`` no longer returns a bare dict), ``MediumApplication`` (``Medium.apply_to`` now
-#: reports what it dropped) and ``ResponsePhase``/``ResponseLimit`` (which replace the deleted
-#: ``ResponseBottleneck``).
+#: Re-export result types here for callers that need type annotations.
 __all__ = [
     "Condition",
     "FluxRange",

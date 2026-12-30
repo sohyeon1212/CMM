@@ -73,4 +73,4 @@ For the agent execution contract use the
 [transformation skill](../../.agents/skills/cmm-transformation-engineering/SKILL.md).
 For adapting an existing workflow or adding a new one, use the
 [customization guide](../../docs/building-custom-workflows.md) and
-[contributor tutorial](../../docs/tutorials/adding-a-canonical-workflow.md).
+[contributor tutorial](../../docs/dev/adding-a-canonical-workflow.md).

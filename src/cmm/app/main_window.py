@@ -371,9 +371,7 @@ def _read_expression_vector(path: str) -> dict[str, float]:
     return expression
 
 
-#: Added before the log2 of a linear expression value so a measured zero stays finite. Matches
-#: :func:`cmm.omics.differential.gene_log2_fold_change`'s default, which is what keeps a
-#: one-column linear file scoring identically through the old and the new direction routes.
+#: Keep measured zeros finite and match the default in gene_log2_fold_change.
 _LOG2_PSEUDOCOUNT = 1.0
 
 #: Direction-map tests that need replicate columns and cut on a gene P value; the revert tab
@@ -793,7 +791,7 @@ class CmmMainWindow(QMainWindow):
         screen = QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
-            # A headless platform reports a nominal 800x600 screen; keep the old default there.
+            # Headless platforms can report a nominal 800×600 screen.
             if available.width() >= 1000:
                 width = min(1440, int(available.width() * 0.92))
                 height = min(900, int(available.height() * 0.9))
@@ -1770,9 +1768,6 @@ class CmmMainWindow(QMainWindow):
             "designs that guarantee product at max growth (worst case)."
         )
         # Aeration is a property of the design search, not of whichever tab was last used.
-        # optknock/robustknock accepted no condition before 0.4.0, so a run intended to be
-        # anaerobic silently returned an aerobic design — the defect that put an aerobic
-        # succinate design into the documentation as the anaerobic answer.
         self.sd_anaerobic_combo = QComboBox()
         self.sd_anaerobic_combo.addItems(["aerobic", "anaerobic"])
         self.sd_anaerobic_combo.setToolTip(
@@ -2027,10 +2022,7 @@ class CmmMainWindow(QMainWindow):
         self.fr_table.setAlternatingRowColors(True)
         right_layout.addWidget(self.fr_table)
 
-        # The phase table is the replacement for the old "bottleneck" line: the response
-        # curve is concave piecewise linear in the enforced flux, so the exact answer is the
-        # list of intervals of constant shadow price and the boundary where it turns
-        # negative — not an argmin over finite differences of whatever grid was scanned.
+        # Each interval in the phase table has a constant shadow price.
         phase_label = _role_label(
             "Response phases (intervals of constant shadow price)", "sectionLabel"
         )
@@ -2587,10 +2579,7 @@ class CmmMainWindow(QMainWindow):
         )
         self.room_linear_check.setEnabled(False)
         self.template_combo = QComboBox()
-        # pFBA first, and therefore the default: `reference_flux` defaults to "pfba" too, so
-        # the GUI and the Python API no longer disagree about the reference state. FBA is
-        # Segre et al.'s own protocol and stays available; it is non-unique (8 identical
-        # calls on iJO1366 returned 3 distinct vectors), which is why pFBA is the default.
+        # Match the reference_flux default across the GUI and Python API.
         self.template_combo.addItems(["pfba", "fba", "lad", "eflux2"])
         self.template_combo.setToolTip(
             "Wild-type flux template the perturbed state is compared to. pFBA is the default "
@@ -3258,9 +3247,7 @@ class CmmMainWindow(QMainWindow):
         self.medium_combo.setToolTip(
             "Preset growth medium (sets exchange uptake bounds)"
         )
-        # The preset keys are stable, but the display names changed in 0.4.0 — they now state
-        # the mineral set's provenance (iJO1366/BiGG, not M9) and that CO2 uptake is closed.
-        # Show each one on its own item rather than letting the key imply a standard medium.
+        # Display names describe the preset more precisely than the stable keys.
         for _index, _key in enumerate(sorted(PRESET_MEDIA)):
             self.medium_combo.setItemData(
                 _index, PRESET_MEDIA[_key].name, Qt.ToolTipRole
@@ -3293,8 +3280,6 @@ class CmmMainWindow(QMainWindow):
             "FVA: fraction of the optimum objective to hold"
         )
         controls.addWidget(self.fva_fraction_spin)
-        # Objective on top, pFBA's minimal-total-flux directly beneath it (previously only in
-        # the easy-to-miss status bar).
         controls.addStretch(1)
         controls_layout.addLayout(controls)
         layout.addWidget(controls_box)
@@ -4083,9 +4068,7 @@ class CmmMainWindow(QMainWindow):
             return
         # Reflect the new exchange bounds in the reaction table and mark fluxes stale.
         self.load_model(self.model)
-        # `apply_to` returns a MediumApplication as of 0.4.0: it still behaves as the mapping
-        # of applied uptakes, but it also names the components this model has no exchange for.
-        # A preset that silently drops 18 of 24 components is not the medium it claims to be.
+        # Report any preset components missing from the model.
         dropped = (
             f" {len(applied.dropped)} declared component(s) have no exchange in this model "
             f"and were dropped: {', '.join(sorted(applied.dropped))}."
@@ -4619,9 +4602,6 @@ class CmmMainWindow(QMainWindow):
                 if result.carbon_ceiling is not None
                 else ""
             )
-            # 0.4.0 reports how much of the product carbon CO2 uptake supplies, because
-            # `co2_fixed` on its own let a 15.9%-inflated yield pass every guard by sitting
-            # below the ceiling. Surface the fraction, and the imbalance if one is left over.
             co2 = (
                 f"; {result.co2_carbon_fraction:.1%} of the product carbon comes from net "
                 f"CO₂ uptake ({result.co2_uptake:.2f})"
@@ -4711,8 +4691,6 @@ class CmmMainWindow(QMainWindow):
         def _do():
             product = self._current_product()
             condition = self._production_condition()
-            # n_steps is left at the library default (10), which is Park et al.'s stated
-            # minimum; the GUI used to force 8, undercutting it.
             result = self._run_model_in_background(
                 lambda worker_model: fvseof(worker_model, product, condition=condition),
                 label="Running FVSEOF…",

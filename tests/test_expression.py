@@ -169,7 +169,7 @@ def _reverse_only_model():
 
 def test_lad_fits_absolute_flux_for_a_reverse_reaction():
     # Lee et al. 2012 fit |v|: a reaction pinned at v = -5 with target 5 deviates by 0.
-    # A signed residual (CMM before 0.4.0) would score |-5 - 5| = 10.
+    # A signed residual would score |-5 - 5| = 10.
     model = _reverse_only_model()
     result = lad(model, {"R": 5.0})
     assert result.status == "optimal"

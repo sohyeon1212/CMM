@@ -85,8 +85,7 @@ def test_both_paths_record_the_two_states_they_ran_between(branched_model):
     ):
         ranking = transformation_targets(branched_model, source, target, method=method)
         metadata = ranking.metadata
-        # Without the target-state identity an `mta` run is indistinguishable from a
-        # revert_targets run, and the `moma` path used to carry no provenance at all.
+        # Include the target state to distinguish runs with the same source.
         assert metadata["source"] == "A"
         assert metadata["target"] == "B"
         assert metadata["transformation_method"] == method

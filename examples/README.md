@@ -16,7 +16,7 @@ required study inputs; the synthetic example does not validate Recon predictions
 For a new product, model, expression pair or condition, copy the corresponding example and
 change its config. For a new scientific workflow with different stages or artifacts, follow
 the [customization guide](../docs/building-custom-workflows.md) and
-[contributor tutorial](../docs/tutorials/adding-a-canonical-workflow.md).
+[contributor tutorial](../docs/dev/adding-a-canonical-workflow.md).
 
 ## Non-obvious patterns
 

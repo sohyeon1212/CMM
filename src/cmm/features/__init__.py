@@ -96,9 +96,7 @@ INCLUDED_FEATURES = (
     "publication_reporting",
 )
 
-# Roadmap items described in docs/feature-roadmap.md (Phase 3 / Phase 5) that do NOT yet have
-# an implemented service. Listed separately so the manifest never overstates the shipped
-# surface. Move an entry into INCLUDED_FEATURES only when its service and tests land.
+# Keep planned services out of the public inventory until implementation and tests land.
 PLANNED_FEATURES = (
     "dynamic_fba",
     "enzyme_constrained_modeling",

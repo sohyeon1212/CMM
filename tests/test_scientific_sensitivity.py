@@ -11,7 +11,6 @@ from cmm.features.revert import revert_targets
 from cmm.omics.differential import DirectionMap
 from cmm.omics.expression import eflux2
 
-#: 0.4.0 removed ``aerobic=``; anaerobiosis is a Condition like any other constraint set.
 ANAEROBIC = Condition(
     name="anaerobic (O2 and CO2 uptake closed)",
     bounds=(

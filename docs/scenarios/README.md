@@ -13,7 +13,7 @@ Read `docs/agent-reference.md` for signatures when writing narrow API calls. To 
 parameters or compose a downstream study, follow
 [Building or customizing a CMM workflow](../building-custom-workflows.md). Contributors adding
 another installed workflow should use the
-[canonical-workflow tutorial](../tutorials/adding-a-canonical-workflow.md).
+[canonical-workflow tutorial](../dev/adding-a-canonical-workflow.md).
 
 ## Index
 

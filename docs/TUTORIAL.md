@@ -1,18 +1,8 @@
 # CMM Tutorial — Constraint-based Metabolic Modeling
 
-A hands-on guide to every feature of the CMM desktop platform and Python library, written
-against the shipped `e_coli_core` textbook model so you can follow along end to end. Each GUI
-step below was exercised in offscreen mode and produces the screenshots referenced under
-`temp_figures_new/`.
-
-> **Scope note.** The GUI covers simulation, production design,
-> **strain design (OptKnock/RobustKnock)**, omics, **multi-condition comparison**,
-> perturbation response, revert-metabolism, and flux maps —
-> and can **export result tables to CSV and save figures** (File menu + the figure toolbar).
-> The Python API (§10) exposes the same services for scripting, plus `transformation_targets`
-> (A→B state transformation), which is available only from Python.
-
----
+This guide covers the desktop app and [Python API](#10-python-api). Most examples
+use the COBRApy textbook model. The [installation section](#2-install--launch)
+explains how to start with that model or open an SBML file.
 
 ## 1. What CMM does
 
@@ -24,16 +14,14 @@ CMM is built on [COBRApy](https://opencobra.github.io/cobrapy/). It answers thre
 3. **Which knockouts move one metabolic state toward another?** — MOMA/ROOM perturbation
    response and revert-metabolism (rMTA).
 
-Every analysis runs through a solver-neutral service layer (`cmm.core`, `cmm.features`,
-`cmm.omics`, `cmm.visualization`); the GUI (`cmm.app`) only renders. That means anything you
-can do in the window you can also script, and results are reproducible.
-
----
+The desktop app and the Python API share the same analysis services.
+See the [architecture overview](dev/architecture.md) for the package layout.
 
 ## 2. Install & launch
 
+Start in the repository root, alongside `pyproject.toml`.
+
 ```bash
-git clone https://github.com/jyryu3161/CMM.git && cd CMM
 ./install.sh                       # macOS / Linux / WSL
 
 # launch on the built-in textbook model
@@ -86,20 +74,14 @@ the active capabilities under **Config → Solver status…**.
 
 ## 3. The window at a glance
 
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ CMM — Constraint-based Metabolic Modeling (menu: File/Analysis/Model/Config) │
-│ model id · reactions · metabolites · genes · solver                          │
-├─────────────────────┬────────────────────────────────────────────────────────┤
-│ MODEL PANEL         │ TABS                                                   │
-│ - objective         │ Simulation | Comparison | Production | Strain Des.     │
-│ - flux-range slider │ Omics | Multi-condition | Flux Map |                   │
-│ - reaction table    │ Revert Metabolism                                      │
-│  (edit Lower/Upper) │   (active analysis + result table / figure)            │
-├─────────────────────┴────────────────────────────────────────────────────────┤
-│ status bar                                                                   │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
+The model panel shows the objective, a flux-range slider, and the reaction table.
+The nine tabs group related views and controls.
+
+| Area | Tabs |
+| --- | --- |
+| Flux distributions | Simulation, Sampling, Comparison, Flux Response |
+| Design | Production, Strain Design |
+| Expression, maps, and model states | Omics, Flux Map, Revert Metabolism |
 
 - The **reaction table** on the left lists every reaction with its Lower/Upper bounds and the
   most recent flux. Double-click a **Lower** or **Upper** cell to edit a bound, then re-run
@@ -107,7 +89,7 @@ the active capabilities under **Config → Solver status…**.
   value was clamped.
 - The **flux-range slider** highlights reactions whose `|flux|` is at least the chosen
   fraction of the maximum flux (run FBA first). It's a quick way to see the active backbone.
-- The **Flux Map** tab only appears when the window was given a curated Escher map (see §9).
+- The **Flux Map** tab shows the current distribution. Section 9 describes the available layouts.
 - **Saving results.** The **File** menu has **Open Model…** (load a different SBML/JSON model
   without restarting), **Export Table to CSV…** (writes the current tab's result table), and
   **Save Figure…** (saves the current Production / Flux Map figure at 300 DPI). Production and
@@ -256,47 +238,19 @@ ensemble so a stale result cannot be exported under the new settings. In `around
 mode the reference is computed **with the knockouts applied**, since a wild-type reference would
 place every deleted reaction outside its own sampling window.
 
-## 6. Omics tab — expression → flux (E-Flux2 / LAD)
+## 6. Omics tab
 
-1. Choose a **Method**: `eflux2` (scale reaction bounds by normalized expression, then
-   minimize L2 flux) or `lad` (fit fluxes to expression-derived targets, an LP).
-2. **Load expression CSV…** — a two-column file, header row, **first column = gene id, second
-   column = expression value**:
+The **Omics** tab handles both single and multiple conditions. Its expression table
+uses a gene identifier column followed by one column per condition. **Load expression CSV…**
+and **Use demo expression** are the two data sources. The method selector offers
+E-Flux2 and LAD. E-Flux2 requires a solver with QP support.
 
-   ```csv
-   gene,expression
-   b0008,42.7
-   b0114,10.1
-   b0116,88.0
-   ```
+After **Compute**, the results table displays a reaction column and one column for
+each successful condition. By default it shows reactions with a nonzero flux above
+the display threshold in at least one condition. **Show all reactions** includes
+the remaining rows. The **Draw** selector controls which condition appears on the flux map.
 
-   Gene ids are matched case-insensitively against the model's genes. Or click **Run on demo
-   expression** for a deterministic synthetic run over the model's genes.
-3. The table lists active predicted fluxes (largest first); the summary reports how many
-   reactions were mapped through the GPR and the achieved biological objective. E-Flux2 is
-   strict: without QP support it raises a capability error. The Python API exposes an
-   explicit `allow_l1_fallback=True` approximation labeled `eflux2_l1_fallback`; it must not
-   be reported as E-Flux2.
-
----
-
-## 6b. Multi-condition tab — compare predicted fluxes across conditions
-
-Predicts a flux distribution for each condition in an expression table, then compares two.
-
-1. **Load expression table CSV…** — a **gene × condition** table: first column = gene id, each
-   remaining column = one condition:
-
-   ```csv
-   gene,glucose,acetate
-   b0008,42.7,15.1
-   b0114,10.1,80.0
-   ```
-2. Pick a **Method** (`eflux2` / `lad`) and the two conditions **A** and **B**.
-3. **Compare.** The table lists reactions ranked by `log2( |flux_B| / |flux_A| )` — positive =
-   higher flux in B. On `e_coli_core` a glucose-vs-acetate table surfaces the expected
-   fermentation/TCA shifts (PFL, PDH, ACKr, …). Export the table with **File → Export Table to
-   CSV…**.
+The [Python API](#10-python-api) also supports comparisons of flux magnitudes.
 
 ## 7. Comparison tab — perturbation response (MOMA / ROOM)
 
@@ -373,48 +327,28 @@ protocol is listed in [ADR-0005](adr/0005-imat-reference-and-per-reaction-epsilo
 
 ## 9. Flux Map tab — Escher-layout flux maps
 
-The **Flux Map** tab draws the current flux distribution on the network. Click **draw: FBA**
-or **pFBA** to solve and draw in one step; colour and width encode flux (diverging: blue = reverse/negative, red =
-forward/positive; width ∝ `|flux|`).
+The **Flux Map** tab displays the current flux distribution. The **FBA** and **pFBA**
+buttons calculate a new distribution and draw it. Arrow color indicates flux direction
+and magnitude. Clear **width ∝ flux** to keep the line width constant.
 
 **Which flux state is drawn.** The map draws the window's current distribution, and the figure
 title names the method that produced it — `e_coli_core — pFBA`, `e_coli_core — LAD · condB`.
 Rendering with no distribution loaded runs FBA first; editing a bound marks the distribution
-stale, so the next render re-solves. Four things can put a distribution on the map:
+stale, so the next render re-solves. The table lists sources of flux distributions.
 
 | From | How |
 |---|---|
-| FBA, pFBA | **draw: FBA** / **pFBA** on this tab — solves and draws in one click |
+| FBA, pFBA | **FBA** or **pFBA** on the Flux Map tab |
 | E-Flux2 / LAD | Omics tab → pick the condition → **Show on flux map** |
 | MOMA / ROOM | Comparison tab → run a single knockout → **Show on flux map** |
 
-Switching the layout, or changing the reaction count, redraws the loaded flux state by itself.
-Those controls never solve — that is the point of keeping them separate from **draw:**, which
-always does. Pressing **FBA** merely to see the schematic would replace an omics or knockout
-flux state you had drawn with a fresh FBA solve.
+Changing **Layout** or **Reactions** redraws the current distribution without a
+new solve. The reaction table and map show the same distribution.
 
-Batch comparison is not on this list: it produces one distribution per target, so there is no
-single "the" flux state to draw. Run the target you care about as a single knockout.
-
-The reaction table on the left switches to the same distribution, so the map and the numbers
-never disagree.
-
-Two layouts, chosen with the **layout** selector:
-
-| Layout | What it draws | Needs |
-|---|---|---|
-| **Escher map (curated)** | A published Escher map's hand-laid coordinates and bezier segments — every reaction the map covers | an Escher map JSON |
-| **Schematic (top reactions)** | The *n* highest-`|flux|` reactions (4–25), currency metabolites (ATP, H₂O, CO₂, NAD(P)H…) dropped so the layout follows the carbon skeleton. Arrow colour *and* width scale with `|flux|`, read against the colorbar; the arrow points the net direction | nothing |
-
-CMM never invents a map layout. A readable metabolic map is hand-drawn, and an automatic
-layout of a genome-scale network is a hairball rather than a figure — which is why the
-schematic draws a handful of reactions and says so in its title rather than pretending to
-show the whole network.
-
-The reaction count is capped at 25 for the same reason. The schematic folds the carbon
-backbone into evenly spaced rows, but a metabolic network branches, and past roughly that many
-reactions the arrows between rows dominate the picture. Reading more of the network at once is
-what a curated map is for.
+| Layout | Display | Required file |
+| --- | --- | --- |
+| **Escher map (curated)** | Reactions covered by the selected map | Escher JSON, bundled or supplied by the user |
+| **Schematic (top reactions)** | Up to the selected number of reactions (4–25), ranked by absolute flux, with common currency metabolites omitted | None |
 
 **The bundled map.** CMM ships Escher's *E. coli* core map and offers it automatically to any
 model containing at least half its reactions. That covers `e_coli_core` (94 of 95) and also
@@ -427,15 +361,9 @@ map is loaded and how much of it this model can fill. Provenance and license are
 map JSON (escher.github.io or BiGG). A file whose reactions do not appear in the loaded model
 is refused with a message rather than drawn as a blank grey map.
 
-**A drawing under the flux.** CMM reuses a map's layout but not Escher's drawing conventions —
-its arrowheads, node sizes and typography. **Map image…** loads a picture of the same map and
-lays it beneath the flux colouring, so the network is drawn the way Escher draws it and CMM
-contributes only the colour and width. Export one from escher.github.io with *Map ▸ Export as
-SVG*; PNG and JPEG work too. The picture is placed in the map's own canvas coordinates, so an
-export of the map you loaded lines up without adjustment. While a background is shown CMM
-leaves out its own labels and metabolite dots — the drawing already has them — and **show**
-hides the drawing again without unloading it. A background belongs to one map, so loading a
-different map or model drops it.
+**Background image.** Use **Map image…** to load an SVG, PNG, or JPEG that matches
+the map layout. Clear **Show image** to hide it without unloading it. Loading a
+different map or model clears the background.
 
 Both layouts are in the Python API as `escher_flux_map` and `network_flux_map`
 (`cmm.visualization`), and `cmm.resources.bundled_map_for(model)` returns the bundled map's
@@ -445,8 +373,9 @@ path when it suits a model.
 
 ## 10. Python API
 
-Everything in the GUI is a thin call over the same solver-neutral services, so any workflow is
-also scriptable and reproducible.
+The Python API and desktop app share analysis services. The examples below use
+a common model across code blocks. See [Validation](VALIDATION.md) for the scope
+and limitations of the computational checks.
 
 ```python
 from cobra.io import load_model
@@ -539,47 +468,18 @@ save_figure(production_envelope_figure(env, title="Succinate envelope"), "envelo
 
 ---
 
-## 11. Headless / offscreen testing (the "screen-off" mode)
-
-The project ships three scenario harnesses that drive the real GUI with the Qt **offscreen**
-platform and save PNG captures — this is how the platform is tested without a display:
-
-```bash
-QT_QPA_PLATFORM=offscreen CMM_OUTPUT_DIR=./temp_figures_new PYTHONPATH=src \
-  .venv/bin/python -m cmm.app.screenshots            # branched demo: FBA·FVA·slider·rMTA·MIQP
-QT_QPA_PLATFORM=offscreen CMM_OUTPUT_DIR=./temp_figures_new PYTHONPATH=src \
-  .venv/bin/python -m cmm.app.succinate_scenario     # e_coli_core: yield·envelope·FSEOF·Escher
-QT_QPA_PLATFORM=offscreen CMM_OUTPUT_DIR=./temp_figures_new PYTHONPATH=src \
-  .venv/bin/python -m cmm.app.genome_scale_scenario [model.xml]   # your genome-scale model
-```
-
-The captures are not tracked in git — they are reproducible from the commands above, and a
-committed copy goes stale as soon as the code changes.
-[Scenario figures](scenario-figures.md) is the manifest: it names every figure the three
-harnesses write and what each one shows.
-
-Run the unit + scenario test suite:
-
-```bash
-uv run pytest -q -ra --strict-markers
-uv run ruff check src tests
-```
-
----
-
-## 12. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| "active solver … does not support QP/MILP/MIQP" | Check the method table in §2. GLPK provides LP/MILP; install/configure a QP/MIQP backend for L2 MOMA, E-Flux2, MTA, or rMTA. |
+| "active solver … does not support QP/MILP/MIQP" | Check **Config → Solver status…**. GLPK provides LP/MILP; install/configure a QP/MIQP backend for L2 MOMA, E-Flux2, MTA, or rMTA. |
 | Theoretical yield raises "no uptake capacity" | The chosen substrate exchange is closed (lower bound 0). Open its uptake or pick another substrate. |
 | FSEOF/FVSEOF says "not meaningful: yield is zero" | The product can't carry flux in the current medium — open its exchange / check reachability. |
 | Comparison with lad/eflux2 template shows a ⚠ synthetic note | No expression loaded — load a CSV on the Omics tab (§6/§7), or use the fba/pfba templates. |
-| Knockout reported "infeasible" | The perturbation is lethal (e.g. can't meet ATP maintenance) — this is a real result, not an error. |
-| A long analysis on a large model | Heavy analyses (FVA, FSEOF/FVSEOF, envelope, strain design, revert, transformation, multi-condition, MOMA/ROOM) run on a background thread with a busy indicator — the window stays responsive; input is blocked until it finishes. There is no cancel yet, so give a genome-scale run time, or script it via the API. |
+| Solver reports “infeasible” | No feasible solution was found under the model constraints. This status alone does not establish biological lethality. |
+| A long analysis on a large model | Heavy analyses (FVA, FSEOF/FVSEOF, envelope, strain design, revert, multi-condition, MOMA/ROOM) run on a background thread with a busy indicator — the window stays responsive; input is blocked until it finishes. There is no cancel yet, so give a genome-scale run time, or script it via the API. |
 
 ---
 
-*Feature availability reflects CMM 0.5.0. See `docs/VALIDATION.md` for the publication
-evidence and limitations, `docs/feature-roadmap.md` for planned additions, and
-`docs/architecture.md` for the layering contract.*
+See [Validation](VALIDATION.md) for method references and limitations.
+For GUI regression captures, see the [developer guide](dev/scenario-figures.md).

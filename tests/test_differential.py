@@ -110,7 +110,7 @@ def test_gpr_direction_matches_yizhak_rule_on_every_label_combination(n_genes):
 
 def test_gpr_and_or_combination():
     # gA up (+1), gB down (-1): conflicting evidence is 'unchanged' on both node types
-    # (Yizhak et al. 2013). CMM's pre-0.4.0 signed min/max gave -1 and +1 here.
+    # (Yizhak et al. 2013).
     model = _two_gene_gpr_model()
     dmap = reaction_directions(model, {"gA": 1, "gB": -1})
     assert dmap["R_AND"] == 0

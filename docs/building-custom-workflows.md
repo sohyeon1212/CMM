@@ -35,7 +35,7 @@ service calls when the question itself is different—for example, a standalone 
 condition comparison.
 
 Start with the [scenario router](scenarios/README.md), then use the relevant signatures in the
-[function reference](agent-reference.md). The [architecture](architecture.md) explains which
+[function reference](agent-reference.md). The [architecture](dev/architecture.md) explains which
 layer owns numerical work, workflow composition, rendering, and validation.
 
 ## 2. Write the scientific contract first
@@ -413,7 +413,7 @@ directory contains similarly named files.
 Adding a reusable workflow to CMM is a larger product boundary than composing service calls.
 Follow the complete contributor tutorial:
 
-- [Adding a canonical workflow to CMM](tutorials/adding-a-canonical-workflow.md)
+- [Adding a canonical workflow to CMM](dev/adding-a-canonical-workflow.md)
 
 That tutorial uses SC-01 and SC-02 as its two shipped references and generic `MyWorkflow...`
 names for non-installed skeletons. It covers the scientific contract, typed public services, config and
@@ -479,9 +479,9 @@ until they have been tested experimentally.
 
 Further reading:
 
-- [Contributor tutorial: add a canonical workflow](tutorials/adding-a-canonical-workflow.md)
+- [Contributor tutorial: add a canonical workflow](dev/adding-a-canonical-workflow.md)
 - [SC-01 production target discovery](scenarios/SC-01-production-target-discovery.md)
 - [Reporting and artifact contract](scenarios/_reporting.md)
 - [Scientific validation and method references](VALIDATION.md)
 - [Public function and result-object reference](agent-reference.md)
-- [Repository architecture](architecture.md)
+- [Repository architecture](dev/architecture.md)

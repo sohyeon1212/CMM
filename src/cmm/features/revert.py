@@ -163,7 +163,7 @@ def _target_reactions(model: Model, reference: FluxState) -> list[str]:
 #: Gurobi report the MOMA QP and the MTA MIQP *unbounded* — a sum of squares cannot be — and
 #: every candidate scores -inf. Presolve is therefore on for both classes. The algorithm differs
 #: by class, chosen by solving the 27 QP/MIQP problems of nine Recon3D candidates under each
-#: setting (``TODO_after_reproducibility_runs.md`` §4):
+#: setting:
 #:
 #: - MOMA QP: dual simplex solved all nine to optimality, with an exact 0 for knockouts the
 #:   reference already satisfies. Primal simplex reported 3 of 9 *infeasible or unbounded*; a

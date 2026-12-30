@@ -61,9 +61,7 @@ from cmm.omics import (
     predict_condition_fluxes,
 )
 
-#: The fields the 0.4.0 provenance block promises. ``seed`` must be *present*; its value is
-#: ``None`` for an unseeded deterministic method, while stochastic/search methods report the
-#: seed that was actually forwarded to their backend.
+#: The seed field is required even for deterministic methods without a seed.
 REQUIRED_FIELDS = (
     "model_id",
     "model_sha256",

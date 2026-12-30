@@ -16,5 +16,5 @@
   QT_QPA_PLATFORM=offscreen uv run --frozen --all-extras python -m cmm.app
   QT_QPA_PLATFORM=offscreen uv run --frozen --all-extras pytest tests/test_app_smoke.py -q
   ```
-- Use `uv run --frozen --all-extras` for anything that must match the locked publication
-  environment; the bare `.venv/bin/python` does not have the test and lint tooling installed.
+- Use `uv run --frozen --all-extras` for the locked development environment.
+  The default installer omits the optional test and lint tools.

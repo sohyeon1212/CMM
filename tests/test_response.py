@@ -233,7 +233,6 @@ def test_bottleneck_is_gone_from_the_shipped_surface(toy_model):
     with pytest.raises(AttributeError):
         result.bottleneck
     assert not hasattr(features, "ResponseBottleneck")
-    # The scalar it used to convey is served exactly by the shadow-price structure.
     assert result.limit.found is True
     assert result.limit.shadow_price_after == pytest.approx(-1.0, abs=1e-9)
 

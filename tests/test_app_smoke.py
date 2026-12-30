@@ -818,7 +818,6 @@ def test_omics_multi_condition_in_gui(app, tmp_path):
     )
 
     window = CmmMainWindow(build_demo_model())
-    # Multi-condition is now folded into the Omics tab.
     assert window._tab_index("Omics") is not None
     assert window._tab_index("Multi-condition") is None
 
@@ -1421,8 +1420,7 @@ def test_flux_response_limit_does_not_move_with_the_step_count(app, ecoli_core):
             for col in range(window.fr_phase_table.columnCount())
         )
         rendered.add((limit_clause, table))
-    # The old ``bottleneck`` field moved by up to 29.5 flux units over this same sweep and
-    # its ``found`` flag inverted; the shadow-price limit renders identically at every n.
+    # The displayed limit should be independent of the scan resolution.
     assert len(rendered) == 1
 
 
@@ -1437,8 +1435,6 @@ def test_production_tab_states_its_aeration_as_a_condition(app, ecoli_core):
 
     text = window.yield_label.text()
     assert "anaerobic" in text
-    # 1.200 exactly - the CO2-closed value. 1.391 would mean the GUI lost the CO2 closure
-    # the removed flag used to apply for it.
     assert "1.200" in text
 
     condition = window._production_condition()
@@ -1468,14 +1464,13 @@ def test_applying_a_medium_reports_what_was_dropped(app, ecoli_core):
     with pytest.warns(UserWarning, match="were not applied"):
         window.apply_selected_medium()
     status = window.status_label.text()
-    assert "Glucose minimal, aerobic" in status  # the 0.4.0 display name, not the key
+    assert "Glucose minimal, aerobic" in status
     assert "dropped" in status
     assert "EX_fe2_e" in status
 
 
 # --- Flux Map tab ---------------------------------------------------------------------
-# The map is the one analysis that needs an external layout file, so the tab has to behave
-# when that file is absent, wrong, or for another model.
+# Check how the tab handles a missing, invalid, or incompatible layout file.
 
 
 def _flux_map_window(model):

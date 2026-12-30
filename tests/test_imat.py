@@ -229,8 +229,7 @@ def test_a_moderate_reaction_unused_by_the_imat_solution_leaves_the_context(
     from cobra import Reaction
 
     # A gene-less drain on D (moderate). D is made only by the low reaction R3, which the
-    # optimal solution switches off, so LEAK carries no flux in the solution either. Under the
-    # old pattern-only space it stayed free; the context model removes it.
+    # optimal solution switches off, so LEAK carries no flux in the solution either.
     leak = Reaction("LEAK", lower_bound=0.0, upper_bound=1000.0)
     leak.add_metabolites({branched_model.metabolites.D_c: -1})
     branched_model.add_reactions([leak])

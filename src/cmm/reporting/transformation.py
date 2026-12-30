@@ -651,8 +651,7 @@ def _compose(
 
         figure = by_id.get(figure_id)
         if figure is None:
-            # The one path that used to fail silently: an id the renderer never recorded —
-            # it errored before recording, or the id was renamed — left no figure and no note.
+            # Flag missing renderer entries so missing figures are visible in the report.
             return (
                 f"<div class='note'><strong>{e(figure_id)} was not recorded by the "
                 "renderer.</strong> The figure manifest has no entry for it, so it was "
@@ -1720,8 +1719,7 @@ def _check_report_outputs(
                 f"report.html does not place rendered figure {figure['id']!r}; "
                 "the page is stale with respect to the figure manifest"
             )
-    # The whole reason two variants exist. A relative src in the standalone copy renders as
-    # blank space in silence once the file has been moved off this machine.
+    # Relative image paths break when the standalone report moves.
     for source in re.findall(r"<img[^>]*\ssrc='([^']*)'", standalone_text):
         if not source.startswith("data:image/png;base64,"):
             issues.append(

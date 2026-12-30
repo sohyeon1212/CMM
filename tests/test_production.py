@@ -16,9 +16,6 @@ GLC = "EX_glc__D_e"
 SUCC = "EX_succ_e"
 BIOMASS = "Biomass_Ecoli_core"
 
-#: The anaerobic condition, stated the only way 0.4.0 offers: a Condition closing the oxygen
-#: exchange, with CO2 uptake closed alongside it exactly as the ``glucose_anaerobic`` preset
-#: does. The ``aerobic=False`` flag this replaces was removed in 0.4.0.
 ANAEROBIC = Condition(
     name="anaerobic (O2 and CO2 uptake closed)",
     bounds=(
@@ -33,10 +30,6 @@ def test_theoretical_yield_succinate_anaerobic(ecoli_core):
     assert result.status == "optimal"
     assert result.substrate == GLC
     assert result.substrate_uptake == pytest.approx(10.0, abs=1e-6)
-    # 1.2000 exactly, not the 1.3906 reported before the anaerobic path went through the
-    # media layer: the old path closed oxygen by hand and left CO2 uptake open at 1000, so
-    # 6.9529 mmol gDW-1 h-1 of CO2 - not available in a closed anaerobic fermentation -
-    # inflated the yield by 15.9%.
     assert result.molar_yield == pytest.approx(1.2000, abs=1e-6)
     assert result.co2_exchange >= 0.0  # CO2 is released, never taken up
     assert not result.co2_fixed
@@ -523,8 +516,8 @@ def test_theoretical_yield_warns_when_co2_uptake_holds_up_the_yield(ecoli_core):
     with pytest.warns(UserWarning, match="product carbon from net CO2 uptake"):
         result = theoretical_yield(ecoli_core, SUCC, condition=open_co2)
     assert result.molar_yield == pytest.approx(1.3905777777777781, abs=1e-9)
-    assert not result.exceeds_carbon_ceiling  # the old guard still would not fire...
-    assert result.co2_carbon_fraction == pytest.approx(0.125, abs=1e-9)  # ...this does
+    assert not result.exceeds_carbon_ceiling
+    assert result.co2_carbon_fraction == pytest.approx(0.125, abs=1e-9)
 
 
 def test_theoretical_yield_carbon_ceiling_counts_every_carbon_uptake(ecoli_core):
